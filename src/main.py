@@ -46,6 +46,7 @@ async def run() -> None:
     ip = lan_ip()
     logger.info("VOBE 服务已启动")
     logger.info("本机地址: http://%s:%d/", ip, cfg["port"])
+    logger.info("本机回环: http://127.0.0.1:%d/", cfg["port"])
     logger.info("监听地址: %s:%d", cfg["host"], cfg["port"])
     logger.info("配对码: %s", cfg["pair_code"])
     logger.info("按 Ctrl+C 退出")

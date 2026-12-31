@@ -31,13 +31,19 @@ vobe/
 
 ## 启动
 
+### 快捷启动（Windows）
+
+双击 `启动VOBE.bat`：脚本会检查 Python 与依赖，自动打开本机网页并启动服务。
+
+### 命令行启动
+
 ```powershell
 cd C:\Dev\Vobe\vobe
 python -m pip install -r requirements.txt
 python -m src.main
 ```
 
-启动后控制台输出本机局域网地址和配对码；手机与电脑连接同一 Wi‑Fi，浏览器打开页面即可。
+启动后控制台输出局域网地址、本机回环地址和配对码；手机与电脑连接同一 Wi‑Fi，浏览器扫码或打开页面即可。
 
 ## 功能范围
 
