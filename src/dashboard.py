@@ -21,6 +21,7 @@ from typing import Any
 import qrcode
 from aiohttp import ClientSession
 from . import config
+from . import single_instance
 from .server import bind_tls, create_app, server_of
 
 
@@ -61,10 +62,16 @@ class Card(tk.Frame):
 class VobeDashboard:
     """Tkinter 桌面看板，异步线程内运行 aiohttp 服务。"""
 
-    def __init__(self, cfg: dict, logger: logging.Logger, bootstrap_app: Any = None) -> None:
+    def __init__(self, cfg: dict, logger: logging.Logger, bootstrap_app: Any = None,
+                 show_event: Any = None) -> None:
         self.cfg = cfg
         self.logger = logger
         self._bootstrap_app = bootstrap_app
+        self._show_event = show_event
+        self._ui_events: queue.Queue[str] = queue.Queue()
+        self._tray: Any = None
+        self._tray_thread: threading.Thread | None = None
+        self._quitting = False
         _server = server_of(bootstrap_app)
         if _server is not None:
             _server.log_startup(f"dashboard __init__ dashboard={id(self)} app={id(bootstrap_app)} server={id(_server)}")
@@ -84,8 +91,115 @@ class VobeDashboard:
 
         self._build_styles()
         self._build_layout()
+        self._apply_window_icon()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.update_idletasks()
+
+    def _apply_window_icon(self) -> None:
+        """设置窗口/任务栏图标（assets/logo.ico）。"""
+        try:
+            ico = config.ASSET_DIR / "logo.ico"
+            if ico.exists():
+                self.root.iconbitmap(default=str(ico))
+        except Exception as exc:
+            self.append_log(f"窗口图标加载失败: {exc}")
+
+    def _start_tray(self) -> None:
+        """启动系统托盘图标：左键/双击显示主界面，右键菜单显示主界面/退出程序。"""
+        try:
+            import pystray
+            from PIL import Image
+        except Exception as exc:
+            self.append_log(f"系统托盘不可用: {exc}")
+            return
+        image = None
+        for name in ("logo.png", "logo.ico"):
+            path = config.ASSET_DIR / name
+            try:
+                if path.exists():
+                    image = Image.open(path).convert("RGBA")
+                    break
+            except Exception:
+                image = None
+        if image is None:
+            image = Image.new("RGBA", (64, 64), (0, 229, 255, 255))
+        try:
+            menu = pystray.Menu(
+                pystray.MenuItem(
+                    "显示主界面",
+                    lambda icon, item: self._ui_events.put("show"),
+                    default=True,
+                ),
+                pystray.MenuItem("退出程序", lambda icon, item: self._ui_events.put("quit")),
+            )
+            icon = pystray.Icon("VOBE", image, "VOBE · 手机遥控器", menu)
+            self._tray = icon
+            self._tray_thread = threading.Thread(target=self._run_tray, name="vobe-tray", daemon=True)
+            self._tray_thread.start()
+        except Exception as exc:
+            self._tray = None
+            self.append_log(f"系统托盘初始化失败: {exc}")
+
+    def _run_tray(self) -> None:
+        try:
+            if self._tray is not None:
+                self._tray.run()
+        except Exception:
+            pass
+
+    def show_window(self) -> None:
+        """把主窗口从最小化/托盘状态调回前台。"""
+        try:
+            self.root.deiconify()
+            self.root.state("normal")
+            self.root.lift()
+            self.root.attributes("-topmost", True)
+            self.root.after(200, lambda: self.root.attributes("-topmost", False))
+            self.root.focus_force()
+        except Exception:
+            pass
+
+    def hide_to_tray(self) -> None:
+        """关闭窗口时最小化到系统托盘而不是退出服务。"""
+        if self._tray is None:
+            self.quit_app()
+            return
+        try:
+            self.root.withdraw()
+        except Exception:
+            pass
+        try:
+            self._tray.notify("VOBE 仍在后台运行，可从系统托盘重新打开主界面。", "VOBE")
+        except Exception:
+            pass
+
+    def _drain_ui_events(self) -> None:
+        """主线程消费托盘菜单事件（pystray 回调运行在托盘线程，不能直接操作 Tk）。"""
+        if self._quitting:
+            return
+        try:
+            while True:
+                action = self._ui_events.get_nowait()
+                if action == "show":
+                    self.show_window()
+                elif action == "quit":
+                    self.quit_app()
+                    return
+        except queue.Empty:
+            pass
+        self.root.after(150, self._drain_ui_events)
+
+    def _poll_show_event(self) -> None:
+        """轮询单实例事件：第二实例启动时通知首实例调出主界面。"""
+        if self._quitting:
+            return
+        try:
+            if self._show_event is not None and single_instance.wait_show_event(self._show_event, 0):
+                single_instance.reset_show_event(self._show_event)
+                self.show_window()
+        except Exception:
+            pass
+        self.root.after(250, self._poll_show_event)
 
     def _build_styles(self) -> None:
         self.style = ttk.Style(self.root)
@@ -603,17 +717,42 @@ class VobeDashboard:
         self.log_text.configure(state="disabled")
 
     def on_close(self) -> None:
+        # 点击窗口关闭按钮：最小化到系统托盘，服务保持运行；退出请用托盘菜单「退出程序」。
+        self.hide_to_tray()
+
+    def quit_app(self) -> None:
+        if self._quitting:
+            return
+        self._quitting = True
         self._stop_event.set()
         if self._loop is not None:
-            self._loop.call_soon_threadsafe(self._loop.stop)
-        self.root.destroy()
+            try:
+                self._loop.call_soon_threadsafe(self._loop.stop)
+            except Exception:
+                pass
+        tray = self._tray
+        self._tray = None
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:
+                pass
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
     def run(self) -> None:
         self.append_log("run 进入，准备启动服务线程")
         self.start_server()
+        self._start_tray()
+        if self._tray is not None:
+            self.append_log("系统托盘图标已启用，关闭窗口将最小化到托盘")
         self.append_log("VOBE 服务与看板已启动，等待手机扫码连接。")
         self.root.after(800, self.poll_status)
         self.root.after(800, self._debug_queue)
+        self.root.after(150, self._drain_ui_events)
+        self.root.after(250, self._poll_show_event)
         self.root.mainloop()
 
     def _debug_queue(self) -> None:
@@ -624,6 +763,11 @@ class VobeDashboard:
 def run_dashboard() -> None:
     import traceback
 
+    # 单实例锁：第二实例只通知首实例调出主界面，然后退出，不再起窗口和服务。
+    if single_instance.acquire() is None:
+        single_instance.signal_show_window()
+        return
+    show_event = single_instance.create_show_event()
     config.ensure_dirs()
     cfg = config.load_config()
     logger = logging.getLogger("vobe")
@@ -640,7 +784,7 @@ def run_dashboard() -> None:
         if _server is not None:
             _server.log_startup(f"run_dashboard app={id(_bootstrap_app)} server={id(_server)}")
             _server.mark_entry("dashboard.run_dashboard 看板入口")
-        VobeDashboard(cfg, logger, _bootstrap_app).run()
+        VobeDashboard(cfg, logger, _bootstrap_app, show_event).run()
     except Exception as exc:
         detail = traceback.format_exc()
         if _server is not None:

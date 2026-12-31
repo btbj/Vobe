@@ -24,8 +24,10 @@ CERT_DIR = BASE_DIR / "certs"
 if getattr(sys, "frozen", False):
     _MEI = Path(getattr(sys, "_MEIPASS", BASE_DIR))
     STATIC_DIR = _MEI / "static"
+    ASSET_DIR = _MEI / "assets"
 else:
     STATIC_DIR = BASE_DIR / "static"
+    ASSET_DIR = BASE_DIR / "assets"
 
 DEFAULT_CONFIG = {
     "host": "0.0.0.0",
