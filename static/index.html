@@ -4,42 +4,66 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>VOBE</title>
+  <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <main class="app">
-    <header class="status-card">
-      <div class="status-row">
-        <span id="status-dot" class="dot offline"></span>
-        <span id="status-text" class="status-text">连接中</span>
-        <span id="platform" class="muted"></span>
+  <main class="app" id="app">
+    <header class="topbar">
+      <div class="m-status" id="status-box">
+        <span class="dot red" id="status-dot"></span>
+        <span id="status-text">连接中...</span>
       </div>
-      <div class="meta-row">
-        <span id="server-addr" class="muted"></span>
-        <span id="pair-code-label" class="muted"></span>
-      </div>
-      <div class="qr-row">
-        <img id="qr-img" alt="扫码连接" class="qr-img">
-        <div class="qr-tip">手机与电脑连接同一 Wi‑Fi，扫码打开本页</div>
-      </div>
+      <span class="m-ip" id="server-addr">--</span>
+      <button class="m-icon-btn" id="settings-btn" title="设置" aria-label="设置">⚙</button>
     </header>
 
-    <section class="panel">
-      <div class="panel-title">快捷按键</div>
-      <div id="key-grid" class="key-grid"></div>
+    <section class="control-area">
+      <div class="trackpad" id="touchpad" aria-label="触控板">
+        <div class="crosshair" aria-hidden="true"></div>
+        <div class="trackpad-hint" id="touch-hint">单指滑动移动 · 轻点左键<br>双指轻点右键</div>
+      </div>
+      <div class="wheelbar" id="wheelbar" aria-label="滚轮条">
+        <span>▲</span>
+        <div class="wheel-thumb" id="wheel-thumb"></div>
+        <span>滚轮</span>
+        <span>▼</span>
+      </div>
     </section>
 
-    <section class="panel touch-panel">
-      <div class="panel-title">触控板</div>
-      <div id="touchpad" class="touchpad">单指滑动移动 · 轻点左键</div>
-      <div id="wheelbar" class="wheelbar"><div class="wheel-thumb"></div></div>
+    <section class="shortcuts" id="key-grid"></section>
+
+    <section class="voice-area">
+      <button class="voice-btn" id="mic-btn" disabled>
+        <span class="mic-icon">🎤</span>
+        <span id="mic-label">连接后按住说话</span>
+      </button>
+      <div class="voice-sub" id="audio-info">WebM/Opus · 已传 0 分片</div>
+      <div class="voice-sub muted" id="audio-stats"></div>
     </section>
 
-    <section class="panel audio-panel">
-      <button id="mic-btn" class="mic-btn" disabled>连接后按住说话</button>
-      <div id="audio-info" class="muted">音频将分片上传到电脑保存</div>
-      <div id="audio-stats" class="stats muted"></div>
-    </section>
+    <div class="drawer-mask" id="settings-mask"></div>
+    <aside class="settings-drawer" id="settings-drawer">
+      <div class="drawer-head">
+        <h3>连接与设置</h3>
+        <button class="m-icon-btn" id="close-drawer" aria-label="关闭">×</button>
+      </div>
+      <div class="drawer-row">
+        <span>平台</span><b id="drawer-platform">--</b>
+      </div>
+      <div class="drawer-row">
+        <span>配对码</span>
+        <input id="pair-input" class="pin-input" inputmode="numeric" maxlength="6" autocomplete="off">
+      </div>
+      <div class="drawer-row">
+        <span>音频格式</span><b>WebM/Opus</b>
+      </div>
+      <div class="drawer-row">
+        <span>麦克风权限</span><b id="mic-permission">检测中</b>
+      </div>
+      <p class="drawer-note" id="security-note">若当前为 HTTP 且浏览器禁止录音，触控板与快捷键仍可使用；语音输入需启用 HTTPS 或更换支持局域网 HTTP 录音的浏览器。</p>
+      <button class="primary-btn" id="reconnect-btn">断开并重连</button>
+    </aside>
   </main>
   <script src="/static/app.js"></script>
 </body>

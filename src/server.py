@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import socket
+import time
 from typing import Any
 
 from aiohttp import web, WSMsgType
@@ -29,6 +30,9 @@ class VobeServer:
         self._ime_held = False
         self._ime_active_hotkey = ""
         self._ws_count = 0
+        self._last_instruction = "—"
+        self._last_instruction_time = ""
+        self._connect_started_at: float | None = None
 
     async def _send(self, ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
         await ws.send_str(json.dumps(payload, ensure_ascii=False))
@@ -62,6 +66,7 @@ class VobeServer:
             self._ime_trigger_end()
         elif mtype == "key":
             self.backend.press_combo(msg.get("code", ""))
+            self._record_instruction(msg.get("label") or msg.get("code", ""))
             self.logger.info("按键 %s", msg.get("code"))
         elif mtype == "mouse_move":
             sens = float(self.cfg.get("mouse", {}).get("sensitivity", 1.0))
@@ -69,10 +74,13 @@ class VobeServer:
             dy = round(msg.get("dy", 0) * sens)
             self.backend.move_relative(dx, dy)
         elif mtype == "click":
-            self.backend.click(msg.get("button", "left"), bool(msg.get("double", False)))
-            self.logger.info("鼠标点击 %s", msg.get("button", "left"))
+            button = msg.get("button", "left")
+            self.backend.click(button, bool(msg.get("double", False)))
+            self._record_instruction("左键单击" if button == "left" else "右键单击")
+            self.logger.info("鼠标点击 %s", button)
         elif mtype == "wheel":
             self.backend.wheel(msg.get("delta", 120))
+            self._record_instruction("滚轮滚动")
             self.logger.info("滚轮 %s", msg.get("delta", 120))
         elif mtype == "debug":
             self.logger.info("前端诊断: bytes=%s peak=%s", msg.get("bytes"), msg.get("peak"))
@@ -85,6 +93,10 @@ class VobeServer:
             })
         else:
             await self._send(ws, {"type": "error", "message": f"未知指令: {mtype}"})
+
+    def _record_instruction(self, label: str) -> None:
+        self._last_instruction = label or "—"
+        self._last_instruction_time = time.strftime("%H:%M:%S")
 
     def _ime_hotkey(self) -> str:
         trigger = str(self.cfg["ime"].get("voice_trigger", "off")).lower()
@@ -139,6 +151,7 @@ class VobeServer:
         await ws.prepare(request)
         session = auth.AuthSession(self.cfg["pair_code"])
         self._ws_count += 1
+        self._connect_started_at = time.time()
         peer = request.remote
         self.logger.info("设备连接: %s，当前连接数 %d", peer, self._ws_count)
         try:
@@ -160,10 +173,16 @@ class VobeServer:
             self._ime_release_safely()
             self.audio.stop()
             self._ws_count -= 1
+            if self._ws_count == 0:
+                self._connect_started_at = None
             self.logger.info("设备断开: %s，当前连接数 %d", peer, self._ws_count)
         return ws
 
     async def status_handler(self, request: web.Request) -> web.Response:
+        uptime = ""
+        if self._connect_started_at:
+            elapsed = int(time.time() - self._connect_started_at)
+            uptime = f"{elapsed // 3600:02d}:{(elapsed % 3600) // 60:02d}:{elapsed % 60:02d}"
         payload = {
             "platform": self.backend.platform_name,
             "host": self.cfg["host"],
@@ -178,6 +197,10 @@ class VobeServer:
             "shortcuts": self.cfg["web"].get("shortcuts", []),
             "ime": self.cfg["ime"],
             "connected": self._ws_count,
+            "last_instruction": self._last_instruction,
+            "last_instruction_time": self._last_instruction_time,
+            "session_uptime": uptime,
+            "lan_ip": self._lan_ip(),
         }
         return web.json_response(payload)
 
@@ -207,6 +230,7 @@ class VobeServer:
     def build_app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/", self.index_handler)
+        app.router.add_get("/desktop", self.desktop_handler)
         app.router.add_get("/ws", self.ws_handler)
         app.router.add_get("/api/status", self.status_handler)
         app.router.add_get("/api/qrcode", self.qrcode_handler)
@@ -216,6 +240,10 @@ class VobeServer:
     async def index_handler(self, request: web.Request) -> web.Response:
         index_path = config.STATIC_DIR / "index.html"
         return web.FileResponse(index_path)
+
+    async def desktop_handler(self, request: web.Request) -> web.Response:
+        desktop_path = config.STATIC_DIR / "desktop.html"
+        return web.FileResponse(desktop_path)
 
 
 def create_app(cfg: dict, logger: logging.Logger) -> web.Application:

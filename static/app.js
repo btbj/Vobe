@@ -1,34 +1,45 @@
 (() => {
+  const app = document.getElementById('app');
   const statusDot = document.getElementById('status-dot');
   const statusText = document.getElementById('status-text');
-  const platformEl = document.getElementById('platform');
   const serverAddr = document.getElementById('server-addr');
-  const pairLabel = document.getElementById('pair-code-label');
+  const platformEl = document.getElementById('drawer-platform');
   const micBtn = document.getElementById('mic-btn');
+  const micLabel = document.getElementById('mic-label');
   const audioInfo = document.getElementById('audio-info');
   const audioStats = document.getElementById('audio-stats');
   const touchpad = document.getElementById('touchpad');
   const wheelbar = document.getElementById('wheelbar');
+  const wheelThumb = document.getElementById('wheel-thumb');
   const keyGrid = document.getElementById('key-grid');
-  const qrImg = document.getElementById('qr-img');
+  const settingsBtn = document.getElementById('settings-btn');
+  const settingsDrawer = document.getElementById('settings-drawer');
+  const settingsMask = document.getElementById('settings-mask');
+  const closeDrawer = document.getElementById('close-drawer');
+  const pairInput = document.getElementById('pair-input');
+  const reconnectBtn = document.getElementById('reconnect-btn');
+  const micPermission = document.getElementById('mic-permission');
 
   let ws = null;
   let authed = false;
   let reconnectTimer = null;
   let reconnectDelay = 1000;
+  let stopReconnect = false;
   let status = { pair_code: '', title: 'VOBE', shortcuts: [], mouse: {} };
   let mediaRecorder = null;
   let recording = false;
-
+  let bytesReceived = 0;
+  let framesReceived = 0;
   let lastTouch = null;
   let lastTouchTime = 0;
   let touchVelocity = { x: 0, y: 0 };
   let inertiaTimer = null;
-
   let lastWheelY = null;
   let lastWheelTime = 0;
   let wheelVelocity = 0;
   let wheelInertiaTimer = null;
+  let rafPending = false;
+  let pendingMove = { dx: 0, dy: 0 };
 
   function setStatus(state, text) {
     statusDot.className = `dot ${state}`;
@@ -45,45 +56,58 @@
     (status.shortcuts || []).forEach((item) => {
       const btn = document.createElement('button');
       btn.className = 'key-btn';
-      btn.textContent = item.label;
-      btn.dataset.code = item.code;
-      btn.addEventListener('click', () => send({ type: 'key', code: item.code }));
+      const label = document.createElement('span');
+      label.textContent = item.label;
+      const code = document.createElement('small');
+      code.textContent = item.code;
+      btn.append(label, code);
+      btn.addEventListener('click', () => {
+        if (navigator.vibrate) navigator.vibrate(15);
+        send({ type: 'key', code: item.code, label: item.label });
+      });
       keyGrid.appendChild(btn);
     });
   }
 
-  function renderAudioStats(stats) {
-    if (!stats || !stats.active) {
-      audioStats.textContent = '';
+  function updateAudioStats() {
+    const kb = (bytesReceived / 1024).toFixed(1);
+    audioInfo.textContent = `WebM/Opus · 已传 ${framesReceived} 分片`;
+    audioStats.textContent = recording ? `${kb} KB` : '';
+  }
+
+  function detectMicPermission() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      micPermission.textContent = 'HTTP 受限';
+      micBtn.classList.add('error');
+      micLabel.textContent = 'HTTP 下无法录音';
       return;
     }
-    const kb = (stats.bytes / 1024).toFixed(1);
-    audioStats.textContent = `已上传 ${stats.frames} 帧 · ${kb} KB`;
+    micPermission.textContent = '可用';
   }
 
   async function fetchStatus() {
     try {
       const res = await fetch('/api/status');
       status = await res.json();
-      platformEl.textContent = `平台: ${status.platform || 'unknown'}`;
       serverAddr.textContent = location.host;
-      pairLabel.textContent = `配对码: ${status.pair_code || ''}`;
+      platformEl.textContent = status.platform || 'unknown';
+      pairInput.value = status.pair_code || '';
       document.title = status.title || 'VOBE';
-      qrImg.src = '/api/qrcode';
       renderShortcuts();
-      renderAudioStats(status.audio && status.audio.stats);
+      detectMicPermission();
     } catch (err) {
       audioInfo.textContent = '状态获取失败';
     }
   }
 
   function connect() {
-    setStatus('waiting', '连接中');
+    stopReconnect = false;
+    setStatus('waiting', '连接中...');
     ws = new WebSocket(wsUrl());
 
     ws.onopen = () => {
       reconnectDelay = 1000;
-      ws.send(JSON.stringify({ type: 'auth', code: status.pair_code || '000000' }));
+      ws.send(JSON.stringify({ type: 'auth', code: pairInput.value || status.pair_code || '000000' }));
     };
 
     ws.onmessage = (event) => {
@@ -92,10 +116,13 @@
       if (msg.type === 'auth_result') {
         authed = msg.ok;
         if (authed) {
-          setStatus('online', '已连接');
-          micBtn.disabled = false;
+          setStatus('green', '已连接');
+          micBtn.disabled = !isMicAvailable();
+          sendConfigGet();
         } else {
-          setStatus('offline', '配对失败');
+          stopReconnect = true;
+          setStatus('red', '鉴权失败');
+          openDrawer();
         }
       }
       if (msg.type === 'config') {
@@ -103,17 +130,17 @@
         status.shortcuts = msg.shortcuts || status.shortcuts;
         renderShortcuts();
       }
-      if (msg.type === 'error') {
-        audioInfo.textContent = msg.message || '错误';
-      }
+      if (msg.type === 'error') audioInfo.textContent = msg.message || '错误';
     };
 
     ws.onclose = () => {
       authed = false;
       micBtn.disabled = true;
       stopRecording();
-      setStatus('offline', '已断开');
-      scheduleReconnect();
+      if (!stopReconnect) {
+        setStatus('red', '已断开，正在重连...');
+        scheduleReconnect();
+      }
     };
 
     ws.onerror = () => ws.close();
@@ -127,9 +154,32 @@
     }, reconnectDelay);
   }
 
+  function sendConfigGet() {
+    send({ type: 'config_get' });
+  }
+
   function send(payload) {
-    if (ws && ws.readyState === WebSocket.OPEN && authed) {
-      ws.send(JSON.stringify(payload));
+    if (ws && ws.readyState === WebSocket.OPEN && authed) ws.send(JSON.stringify(payload));
+  }
+
+  function isMicAvailable() {
+    return navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
+  }
+
+  function flushMove() {
+    rafPending = false;
+    if (pendingMove.dx || pendingMove.dy) {
+      send({ type: 'mouse_move', dx: pendingMove.dx, dy: pendingMove.dy });
+      pendingMove = { dx: 0, dy: 0 };
+    }
+  }
+
+  function queueMove(dx, dy) {
+    pendingMove.dx += dx;
+    pendingMove.dy += dy;
+    if (!rafPending) {
+      rafPending = true;
+      requestAnimationFrame(flushMove);
     }
   }
 
@@ -141,42 +191,47 @@
     lastTouch = { x: t.clientX, y: t.clientY };
     lastTouchTime = Date.now();
     touchVelocity = { x: 0, y: 0 };
+    if (e.touches.length === 2) {
+      send({ type: 'click', button: 'right' });
+    }
   }, { passive: true });
 
   touchpad.addEventListener('touchmove', (e) => {
     if (!lastTouch) return;
+    e.preventDefault();
     const t = e.touches[0];
     const now = Date.now();
     const dt = Math.max(now - lastTouchTime, 1);
     const dx = Math.round(t.clientX - lastTouch.x);
     const dy = Math.round(t.clientY - lastTouch.y);
-    if (dx || dy) send({ type: 'mouse_move', dx, dy });
+    if (dx || dy) queueMove(dx, dy);
     touchVelocity.x = 0.6 * (dx / dt) + 0.4 * touchVelocity.x;
     touchVelocity.y = 0.6 * (dy / dt) + 0.4 * touchVelocity.y;
     lastTouch = { x: t.clientX, y: t.clientY };
     lastTouchTime = now;
-  }, { passive: true });
+  }, { passive: false });
 
   touchpad.addEventListener('touchend', (e) => {
     const shouldClick = lastTouch && e.changedTouches.length;
+    const wasMove = Math.abs(touchVelocity.x) > 0.08 || Math.abs(touchVelocity.y) > 0.08;
     lastTouch = null;
-    if (shouldClick) send({ type: 'click', button: 'left' });
+    if (shouldClick && !wasMove) send({ type: 'click', button: 'left' });
     if (status.mouse.inertia !== false) startTouchInertia();
   });
 
   function startTouchInertia() {
-    if (!status.mouse.inertia) return;
+    if (status.mouse.inertia === false) return;
     const vx = touchVelocity.x;
     const vy = touchVelocity.y;
     if (Math.abs(vx) < 0.02 && Math.abs(vy) < 0.02) return;
     stopInertia();
     inertiaTimer = setInterval(() => {
-      vx *= 0.9;
-      vy *= 0.9;
-      const dx = Math.round(vx * 16);
-      const dy = Math.round(vy * 16);
-      if (Math.abs(vx) < 0.02 && Math.abs(vy) < 0.02) { stopInertia(); return; }
-      if (dx || dy) send({ type: 'mouse_move', dx, dy });
+      touchVelocity.x *= 0.9;
+      touchVelocity.y *= 0.9;
+      const dx = Math.round(touchVelocity.x * 16);
+      const dy = Math.round(touchVelocity.y * 16);
+      if (Math.abs(touchVelocity.x) < 0.02 && Math.abs(touchVelocity.y) < 0.02) return stopInertia();
+      if (dx || dy) queueMove(dx, dy);
     }, 16);
   }
 
@@ -193,6 +248,7 @@
 
   wheelbar.addEventListener('touchmove', (e) => {
     if (lastWheelY === null) return;
+    e.preventDefault();
     const y = e.touches[0].clientY;
     const now = Date.now();
     const dt = Math.max(now - lastWheelTime, 1);
@@ -202,7 +258,10 @@
     wheelVelocity = 0.6 * ((lastWheelY - y) / dt) + 0.4 * wheelVelocity;
     lastWheelY = y;
     lastWheelTime = now;
-  }, { passive: true });
+    const rect = wheelbar.getBoundingClientRect();
+    const pct = clamp(((y - rect.top) / rect.height) * 100, 15, 85);
+    wheelThumb.style.top = `${pct}%`;
+  }, { passive: false });
 
   wheelbar.addEventListener('touchend', () => {
     lastWheelY = null;
@@ -210,14 +269,14 @@
   });
 
   function startWheelInertia() {
-    if (!status.mouse.inertia) return;
+    if (status.mouse.inertia === false) return;
     let v = wheelVelocity;
     if (Math.abs(v) < 0.02) return;
     stopWheelInertia();
     wheelInertiaTimer = setInterval(() => {
       v *= 0.9;
       const delta = Math.round(v * 24);
-      if (Math.abs(v) < 0.02) { stopWheelInertia(); return; }
+      if (Math.abs(v) < 0.02) return stopWheelInertia();
       if (delta) send({ type: 'wheel', delta });
     }, 16);
   }
@@ -227,14 +286,19 @@
   }
 
   async function startRecording() {
-    if (recording) return;
+    if (recording || !isMicAvailable()) return;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
       mediaRecorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      framesReceived = 0;
+      bytesReceived = 0;
       mediaRecorder.ondataavailable = (e) => {
         if (e.data && e.data.size && ws && ws.readyState === WebSocket.OPEN) {
+          framesReceived += 1;
+          bytesReceived += e.data.size;
           e.data.arrayBuffer().then((buf) => ws.send(buf));
+          updateAudioStats();
         }
       };
       send({ type: 'ime_voice_start' });
@@ -242,9 +306,10 @@
       mediaRecorder.start(250);
       recording = true;
       micBtn.classList.add('recording');
-      micBtn.textContent = '正在说话…';
-      audioInfo.textContent = '录音中，松开停止';
+      micLabel.textContent = '松开结束';
+      setStatus('amber', '录音推流中');
     } catch (err) {
+      micPermission.textContent = '权限被拒绝';
       audioInfo.textContent = '麦克风不可用：' + (err.message || err.name);
     }
   }
@@ -253,13 +318,13 @@
     if (!recording) return;
     recording = false;
     micBtn.classList.remove('recording');
-    micBtn.textContent = '连接后按住说话';
+    micLabel.textContent = '按住说话';
     if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
     mediaRecorder?.stream?.getTracks().forEach((t) => t.stop());
     send({ type: 'audio_end' });
     send({ type: 'ime_voice_end' });
-    audioInfo.textContent = '音频已停止上传';
-    renderAudioStats(null);
+    updateAudioStats();
+    setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
   }
 
   micBtn.addEventListener('touchstart', (e) => {
@@ -269,6 +334,24 @@
   micBtn.addEventListener('touchend', (e) => {
     e.preventDefault();
     stopRecording();
+  });
+  micBtn.addEventListener('touchcancel', stopRecording);
+
+  function openDrawer() { app.classList.add('drawer-open'); }
+  function closeDrawerPanel() { app.classList.remove('drawer-open'); }
+  settingsBtn.addEventListener('click', openDrawer);
+  closeDrawer.addEventListener('click', closeDrawerPanel);
+  settingsMask.addEventListener('click', closeDrawerPanel);
+
+  reconnectBtn.addEventListener('click', () => {
+    stopReconnect = false;
+    if (ws) ws.close();
+    closeDrawerPanel();
+    connect();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && recording) stopRecording();
   });
 
   fetchStatus().then(connect);
