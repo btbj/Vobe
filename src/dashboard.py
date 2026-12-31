@@ -13,13 +13,12 @@ import queue
 import threading
 import time
 import tkinter as tk
-import urllib.request
 import webbrowser
 from tkinter import ttk
 from typing import Any
 
 import qrcode
-from PIL import Image, ImageTk
+from aiohttp import ClientSession
 
 from . import config
 from .server import create_app
@@ -77,7 +76,7 @@ class VobeDashboard:
         self._site: Any = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_event = threading.Event()
-        self._qr_image: ImageTk.PhotoImage | None = None
+        self._qr_matrix: list[list[bool]] = []
 
         self._build_styles()
         self._build_layout()
@@ -133,9 +132,6 @@ class VobeDashboard:
         self.qr_canvas = tk.Canvas(left.body, width=200, height=200, bg="#FFFFFF",
                                    highlightthickness=0)
         self.qr_canvas.pack(pady=(0, 14), anchor="n")
-        # 先占位一张 200×200 白底图，避免 Tk 把固定尺寸标签按图片缺失收缩。
-        self._qr_image = ImageTk.PhotoImage(Image.new("RGB", (200, 200), "#FFFFFF"))
-        self.qr_canvas.create_image(0, 0, anchor="nw", image=self._qr_image)
 
         url_row = tk.Frame(left.body, bg=COLORS["base"], highlightbackground=COLORS["border"],
                            highlightthickness=1)
@@ -255,16 +251,17 @@ class VobeDashboard:
     async def _collect_status_loop(self) -> None:
         url = f"http://127.0.0.1:{self.cfg['port']}/api/status"
         self.append_log(f"开始采集状态：{url}")
-        while not self._stop_event.is_set():
-            try:
-                with urllib.request.urlopen(url, timeout=1) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                if not self._status_queue.full():
-                    self._status_queue.put_nowait(data)
-            except Exception as exc:
-                self.append_log(f"状态采集失败: {exc}")
-                self.logger.warning("状态采集失败: %s", exc)
-            await asyncio.sleep(1.2)
+        async with ClientSession() as session:
+            while not self._stop_event.is_set():
+                try:
+                    async with session.get(url, timeout=3) as resp:
+                        data = await resp.json()
+                    if not self._status_queue.full():
+                        self._status_queue.put_nowait(data)
+                except Exception as exc:
+                    self.append_log(f"状态采集失败: {exc}")
+                    self.logger.warning("状态采集失败: %s", exc)
+                await asyncio.sleep(1.2)
 
     def poll_status(self) -> None:
         try:
@@ -316,14 +313,22 @@ class VobeDashboard:
 
     def _render_qrcode(self, url: str) -> None:
         try:
-            qr = qrcode.QRCode(border=2, box_size=8)
+            qr = qrcode.QRCode(border=2)
             qr.add_data(url)
             qr.make(fit=True)
-            pil_img = qr.make_image(fill_color="#111827", back_color="#FFFFFF").convert("RGB")
-            self._qr_image = ImageTk.PhotoImage(pil_img.resize((200, 200)))
+            matrix = qr.modules
             self.qr_canvas.delete("all")
             self.qr_canvas.configure(width=200, height=200, bg="#FFFFFF")
-            self.qr_canvas.create_image(0, 0, anchor="nw", image=self._qr_image)
+            size = len(matrix)
+            cell = 200 / (size + 4)
+            dark = "#111827"
+            for row, line in enumerate(matrix):
+                for col, on in enumerate(line):
+                    if on:
+                        x0 = (col + 2) * cell
+                        y0 = (row + 2) * cell
+                        self.qr_canvas.create_rectangle(
+                            x0, y0, x0 + cell, y0 + cell, fill=dark, outline=dark)
             self.append_log(f"二维码已生成: {url}")
         except Exception as exc:
             self.append_log(f"二维码生成失败: {exc}")
