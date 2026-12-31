@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VOBE UI 设计稿</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --line: #e7eaf0;
+      --text: #171a20;
+      --muted: #6b7280;
+      --soft: #f1f3f7;
+      --accent: #2f6bff;
+      --accent-soft: #eaf1ff;
+      --ok: #18a999;
+      --warn: #f5a623;
+      --err: #ef5350;
+      --shadow: 0 10px 30px rgba(23, 26, 32, .08);
+      --radius: 20px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 40px 24px 64px; }
+    .hero { display: flex; gap: 24px; align-items: center; justify-content: space-between; margin-bottom: 32px; }
+    .hero h1 { margin: 0 0 8px; font-size: 32px; letter-spacing: -.02em; }
+    .hero p { margin: 0; color: var(--muted); max-width: 620px; }
+    .logo-lockup { display: flex; align-items: center; gap: 14px; }
+    .logo-mark { width: 56px; height: 56px; border-radius: 16px; background: var(--text); display: grid; place-items: center; color: white; }
+    .logo-lockup strong { font-size: 24px; letter-spacing: .18em; }
+    .section { margin-top: 34px; }
+    .section-title { display: flex; align-items: baseline; gap: 12px; margin: 0 0 18px; }
+    .section-title h2 { margin: 0; font-size: 22px; }
+    .section-title span { color: var(--muted); font-size: 13px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 22px; }
+    .palette { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+    .swatch { border: 1px solid var(--line); border-radius: 16px; padding: 14px; background: white; }
+    .swatch i { display: block; height: 52px; border-radius: 12px; margin-bottom: 10px; }
+    .swatch b { font-size: 13px; }
+    .swatch small { display: block; color: var(--muted); }
+    .phone-row { display: grid; grid-template-columns: repeat(3, 280px); gap: 24px; justify-content: center; }
+    .phone { background: var(--panel); border: 1px solid var(--line); border-radius: 30px; padding: 16px; box-shadow: var(--shadow); }
+    .screen { background: var(--bg); border-radius: 22px; padding: 16px; min-height: 560px; }
+    .mock-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+    .mock-header .name { font-weight: 700; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+    .dot.ok { background: var(--ok); } .dot.err { background: var(--err); } .dot.warn { background: var(--warn); }
+    .qr-box { width: 84px; height: 84px; border: 1px solid var(--line); border-radius: 16px; background: white; display: grid; place-items: center; color: var(--muted); font-size: 11px; }
+    .meta { color: var(--muted); font-size: 12px; }
+    .key-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .key { border: 1px solid var(--line); background: white; border-radius: 15px; padding: 13px 8px; text-align: center; font-size: 14px; }
+    .pad { background: var(--soft); border-radius: 18px; min-height: 160px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 13px; }
+    .wheel { width: 30px; background: var(--soft); border-radius: 16px; position: relative; overflow: hidden; }
+    .wheel::after { content: ""; position: absolute; left: 7px; right: 7px; top: 22px; height: 48px; border-radius: 10px; background: white; border: 1px solid var(--line); }
+    .mic { width: 100%; border: 0; border-radius: 18px; background: var(--accent); color: white; padding: 16px; font-weight: 700; }
+    .mic.dark { background: var(--text); }
+    .panel-desktop { display: grid; grid-template-columns: 1fr 320px; gap: 18px; }
+    .desk { border: 1px solid var(--line); border-radius: 22px; background: white; padding: 22px; }
+    .desk h3 { margin: 0 0 14px; }
+    .row { display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+    .row:first-of-type { border-top: 0; }
+    .row span { color: var(--muted); }
+    .log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); }
+    .logo-sheet { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+    .logo-item { border: 1px solid var(--line); border-radius: 22px; padding: 24px; display: grid; place-items: center; gap: 14px; background: white; }
+    .note { color: var(--muted); font-size: 13px; }
+    .token { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; background: white; }
+    @media (max-width: 1000px) { .grid, .palette, .logo-sheet { grid-template-columns: repeat(2, 1fr); } .phone-row, .panel-desktop { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div>
+        <h1>VOBE UI 设计稿</h1>
+        <p>极简、克制、高可读性。电脑端状态后台与手机遥控器共用同一套中性色板；仅用单一蓝色标识主操作，绿色/黄色/红色表达连接状态。</p>
+      </div>
+      <div class="logo-lockup">
+        <div class="logo-mark">
+          <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-label="VOBE logo">
+            <path d="M6 8L16 24L26 8" stroke="white" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <strong>VOBE</strong>
+      </div>
+    </header>
+
+    <section class="section">
+      <div class="section-title"><h2>1. 设计原则</h2><span>Minimal / Clear / Local-first</span></div>
+      <div class="grid">
+        <div class="card"><b>少装饰</b><p class="note">去掉渐变、厚阴影和拟物浮雕；以留白、细边框和弱对比建立层级。</p></div>
+        <div class="card"><b>状态优先</b><p class="note">连接、录音、鉴权状态用圆点与文字双编码，避免只靠颜色传达信息。</p></div>
+        <div class="card"><b>触控友好</b><p class="note">手机端按钮高度不小于 48px，快捷键三列排列，触控板占据主要纵向空间。</p></div>
+        <div class="card"><b>跨平台一致</b><p class="note">前端不感知 Windows / macOS / Linux；后端状态页仅展示平台名称和能力。</p></div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-title"><h2>2. 配色规范</h2><span>背景 / 文字 / 主操作 / 状态色</span></div>
+      <div class="palette">
+        <div class="swatch"><i style="background:#f6f7f9"></i><b>页面背景</b><small>#F6F7F9</small></div>
+        <div class="swatch"><i style="background:#ffffff;border:1px solid #e7eaf0"></i><b>卡片</b><small>#FFFFFF</small></div>
+        <div class="swatch"><i style="background:#171a20"></i><b>主文字 / Logo</b><small>#171A20</small></div>
+        <div class="swatch"><i style="background:#2f6bff"></i><b>主操作蓝</b><small>#2F6BFF</small></div>
+        <div class="swatch"><i style="background:#18a999"></i><b>在线 / 就绪</b><small>#18A999</small></div>
+        <div class="swatch"><i style="background:#f1f3f7"></i><b>弱填充</b><small>#F1F3F7</small></div>
+        <div class="swatch"><i style="background:#6b7280"></i><b>辅助文字</b><small>#6B7280</small></div>
+        <div class="swatch"><i style="background:#e7eaf0"></i><b>分隔线</b><small>#E7EAF0</small></div>
+        <div class="swatch"><i style="background:#f5a623"></i><b>等待 / 警告</b><small>#F5A623</small></div>
+        <div class="swatch"><i style="background:#ef5350"></i><b>断开 / 错误</b><small>#EF5350</small></div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-title"><h2>3. 手机遥控器界面</h2><span>三态：待连接 / 已连接 / 录音中</span></div>
+      <div class="phone-row">
+        <div class="phone">
+          <div class="screen">
+            <div class="mock-header"><span class="name">VOBE</span><span class="meta"><span class="dot err"></span> 未连接</span></div>
+            <div class="card" style="box-shadow:none;border-color:var(--line)">
+              <div class="meta">本机地址 192.168.50.42:8080</div>
+              <div class="meta">配对码 000000</div>
+              <div style="display:flex;gap:14px;align-items:center;margin-top:14px">
+                <div class="qr-box">二维码</div>
+                <div class="note">手机与电脑连接同一 Wi‑Fi，扫码打开本页。</div>
+              </div>
+            </div>
+            <div style="height:18px"></div>
+            <div class="meta" style="margin-bottom:10px">快捷按键</div>
+            <div class="key-grid">
+              <div class="key">复制</div><div class="key">粘贴</div><div class="key">回车</div>
+              <div class="key">退格</div><div class="key">窗口</div><div class="key">Esc</div>
+            </div>
+            <div style="height:18px"></div>
+            <div class="pad">触控板<br>单指滑动移动 · 轻点左键</div>
+            <div style="height:18px"></div>
+            <button class="mic" disabled>连接后按住说话</button>
+          </div>
+        </div>
+
+        <div class="phone">
+          <div class="screen">
+            <div class="mock-header"><span class="name">VOBE</span><span class="meta"><span class="dot ok"></span> 已连接</span></div>
+            <div class="card" style="box-shadow:none;border-color:var(--line)">
+              <div class="meta">平台 Windows · 连接数 1</div>
+              <div class="meta">音频已开启保存</div>
+              <div style="display:flex;gap:14px;align-items:center;margin-top:14px">
+                <div class="qr-box">二维码</div>
+                <div class="note">可继续扫码接入新设备；快捷键由后端配置下发。</div>
+              </div>
+            </div>
+            <div style="height:18px"></div>
+            <div class="meta" style="margin-bottom:10px">快捷按键</div>
+            <div class="key-grid">
+              <div class="key">复制</div><div class="key">粘贴</div><div class="key">回车</div>
+              <div class="key">退格</div><div class="key">窗口</div><div class="key">Esc</div>
+            </div>
+            <div style="display:flex;gap:12px;height:160px">
+              <div class="pad" style="flex:1">触控板</div>
+              <div class="wheel"></div>
+            </div>
+            <div style="height:18px"></div>
+            <button class="mic">按住说话</button>
+          </div>
+        </div>
+
+        <div class="phone">
+          <div class="screen">
+            <div class="mock-header"><span class="name">VOBE</span><span class="meta"><span class="dot warn"></span> 录音中</span></div>
+            <div class="card" style="box-shadow:none;border-color:var(--line)">
+              <div class="meta">正在上传音频分片</div>
+              <div class="meta">已上传 12 帧 · 38.6 KB</div>
+            </div>
+            <div style="height:18px"></div>
+            <div class="meta" style="margin-bottom:10px">快捷按键</div>
+            <div class="key-grid">
+              <div class="key">复制</div><div class="key">粘贴</div><div class="key">回车</div>
+              <div class="key">退格</div><div class="key">窗口</div><div class="key">Esc</div>
+            </div>
+            <div style="display:flex;gap:12px;height:160px">
+              <div class="pad">触控板</div>
+              <div class="wheel"></div>
+            </div>
+            <div style="height:18px"></div>
+            <button class="mic dark">松开停止</button>
+            <div class="note" style="text-align:center;margin-top:8px">录音中页面保持前台，锁屏或退后台可能中断。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-title"><h2>4. 电脑端后端状态界面</h2><span>本地后台，用于查看服务、连接与音频状态</span></div>
+      <div class="panel-desktop">
+        <div class="desk">
+          <h3>服务概览</h3>
+          <div class="row"><span>监听地址</span><b>0.0.0.0:8080</b></div>
+          <div class="row"><span>局域网访问</span><b>http://192.168.50.42:8080/</b></div>
+          <div class="row"><span>本机回环</span><b>http://127.0.0.1:8080/</b></div>
+          <div class="row"><span>配对码</span><b>000000</b></div>
+          <div class="row"><span>当前平台</span><b>Windows</b></div>
+          <div class="row"><span>连接设备</span><b>1 台</b></div>
+        </div>
+        <div class="desk">
+          <h3>音频与日志</h3>
+          <div class="row"><span>音频保存</span><b>开启</b></div>
+          <div class="row"><span>当前文件</span><b>vobe-20270101-021933.webm</b></div>
+          <div class="row"><span>已接收</span><b>12 帧 / 38.6 KB</b></div>
+          <div class="log" style="margin-top:14px">
+            12:19:03  VOBE 服务已启动<br>
+            12:19:10  设备连接: 192.168.50.239<br>
+            12:19:11  配对成功<br>
+            12:19:14  音频录制开始<br>
+            12:19:16  音频录制结束
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-title"><h2>5. 组件状态规范</h2><span>按钮 / 状态点 / 触控区域</span></div>
+      <div class="grid">
+        <div class="token"><b>主按钮</b><p class="note">蓝底白字，圆角 18px；录音中切换为深色底白字。</p></div>
+        <div class="token"><b>快捷键按钮</b><p class="note">白底细线边框，按压时弱填充；三列等宽，不使用渐变。</p></div>
+        <div class="token"><b>状态点</b><p class="note">绿=在线，黄=等待/录音，红=断开；旁侧必须有文字说明。</p></div>
+        <div class="token"><b>触控板</b><p class="note">弱灰填充，圆角 18px；右侧独立竖向滚轮条，不使用多指复合手势。</p></div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-title"><h2>6. Logo 矢量方案</h2><span>SVG 可复现，深色 / 反白 / 单色 / 简约字标</span></div>
+      <div class="logo-sheet">
+        <div class="logo-item">
+          <svg width="64" height="64" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="#171A20"/><path d="M6 8L16 24L26 8" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="note">主标识：深色圆角底 + V 形折线</span>
+        </div>
+        <div class="logo-item">
+          <svg width="64" height="64" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="#fff" stroke="#171A20"/><path d="M6 8L16 24L26 8" stroke="#171A20" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="note">反白轮廓版：浅色背景使用</span>
+        </div>
+        <div class="logo-item">
+          <svg width="64" height="64" viewBox="0 0 32 32" fill="none"><path d="M6 8L16 24L26 8" stroke="#171A20" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="note">纯线稿版：图标内嵌或打印使用</span>
+        </div>
+        <div class="logo-item">
+          <div style="font-size:28px;font-weight:700;letter-spacing:.18em">VOBE</div>
+          <span class="note">字标：字距加宽，不附加图形装饰</span>
+        </div>
+      </div>
+      <p class="note" style="margin-top:16px">Logo 含义：折线对应 V 与语音/声波连接；整体保持几何直线与圆角，不添加麦克风图形、阴影或渐变。</p>
+    </section>
+
+    <section class="section">
+      <div class="section-title"><h2>7. 落地映射</h2><span>设计稿到现有代码的对应关系</span></div>
+      <div class="grid">
+        <div class="token"><b>手机页面</b><p class="note">对应 `static/index.html`：状态卡、二维码、快捷键、触控板、滚轮条、麦克风按钮。</p></div>
+        <div class="token"><b>样式变量</b><p class="note">对应 `static/style.css`：将现有拟物阴影替换为细线边框、弱填充和克制阴影。</p></div>
+        <div class="token"><b>后端状态页</b><p class="note">后续可新增 `/admin` 页面，展示监听地址、平台、连接数、音频统计与日志。</p></div>
+        <div class="token"><b>Logo 资源</b><p class="note">可保存为 `assets/logo.svg`，网页 favicon 与状态后台共用同一矢量源文件。</p></div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>
