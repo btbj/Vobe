@@ -1,20 +1,21 @@
 # -*- coding: utf-8 -*-
 """VOBE Python 原生桌面看板。
 
-设计规范与 /desktop 网页看板保持一致：深色极简、状态透明、拇指/鼠标热区清晰。
-GUI 仅负责展示本地服务状态与扫码入口；指令执行仍由后端 HTTP/WebSocket 完成。
+仅使用 Tkinter 原生控件绘制，不加载任何 HTML 前端页面。
+布局遵循深色极简设计：顶部品牌栏、左侧扫码入口、右侧链路监控与快捷配置、底部诊断日志。
 """
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import logging
 import queue
 import threading
 import time
 import tkinter as tk
-from tkinter import font, ttk
+import urllib.request
+import webbrowser
+from tkinter import ttk
 from typing import Any
 
 import qrcode
@@ -30,6 +31,7 @@ COLORS = {
     "surface": "#1C1F24",
     "hover": "#252930",
     "border": "#2A2F36",
+    "topbar": "#16191D",
     "cyan": "#00E5FF",
     "green": "#10B981",
     "amber": "#F59E0B",
@@ -37,7 +39,24 @@ COLORS = {
     "text": "#F3F4F6",
     "text_secondary": "#9CA3AF",
     "text_disabled": "#4B5563",
+    "log": "#0D0F12",
 }
+
+FONT_SANS = "Segoe UI"
+FONT_MONO = "Consolas"
+
+
+class Card(tk.Frame):
+    """看板卡片容器：深色表面 + 细描边。"""
+
+    def __init__(self, parent: tk.Widget, title: str, **kwargs: Any) -> None:
+        super().__init__(parent, bg=COLORS["surface"], highlightbackground=COLORS["border"],
+                         highlightthickness=1, **kwargs)
+        self.title = tk.Label(self, text=title, bg=COLORS["surface"], fg=COLORS["text_secondary"],
+                              font=(FONT_SANS, 10, "bold"), anchor="w")
+        self.title.pack(anchor="w", padx=16, pady=(14, 12))
+        self.body = tk.Frame(self, bg=COLORS["surface"], **kwargs)
+        self.body.pack(fill="both", expand=True, padx=16, pady=(0, 14))
 
 
 class VobeDashboard:
@@ -49,8 +68,8 @@ class VobeDashboard:
         self.root = tk.Tk()
         self.root.title("VOBE 状态看板")
         self.root.configure(bg=COLORS["canvas"])
-        self.root.geometry("1020x640")
-        self.root.minsize(920, 600)
+        self.root.geometry("1060x660")
+        self.root.minsize(940, 600)
 
         self.status: dict[str, Any] = {}
         self._status_queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=4)
@@ -68,110 +87,142 @@ class VobeDashboard:
         self.style = ttk.Style(self.root)
         self.style.theme_use("clam")
         self.style.configure("TFrame", background=COLORS["base"])
-        self.style.configure("Card.TFrame", background=COLORS["surface"], relief="flat")
-        self.style.configure("Top.TLabel", background="#16191D", foreground=COLORS["text"], font=("Segoe UI", 14, "bold"))
-        self.style.configure("Meta.TLabel", background="#16191D", foreground=COLORS["text_secondary"], font=("Segoe UI", 10))
-        self.style.configure("Title.TLabel", background=COLORS["surface"], foreground=COLORS["text_secondary"], font=("Segoe UI", 10, "bold"))
-        self.style.configure("Card.TLabel", background=COLORS["surface"], foreground=COLORS["text"])
-        self.style.configure("Sub.TLabel", background=COLORS["surface"], foreground=COLORS["text_secondary"], font=("Consolas", 9))
-        self.style.configure("Metric.TFrame", background=COLORS["base"])
-        self.style.configure("Metric.TLabel", background=COLORS["base"], foreground=COLORS["text"])
-        self.style.configure("MetricSub.TLabel", background=COLORS["base"], foreground=COLORS["text_secondary"], font=("Consolas", 9))
 
     def _build_layout(self) -> None:
-        topbar = tk.Frame(self.root, bg="#16191D", height=54)
-        topbar.pack(side="top", fill="x")
-        tk.Label(topbar, text="●", bg="#16191D", fg=COLORS["green"], font=("Segoe UI", 16)).pack(side="left", padx=(24, 8))
-        tk.Label(topbar, text="VOBE", bg="#16191D", fg=COLORS["text"], font=("Segoe UI", 17, "bold")).pack(side="left")
-        self.service_label = tk.Label(topbar, text="● 服务运行中", bg="#16191D", fg=COLORS["green"], font=("Segoe UI", 10))
-        self.service_label.pack(side="left", padx=12)
-        self.platform_label = tk.Label(topbar, text="--", bg="#16191D", fg=COLORS["text_secondary"], font=("Consolas", 10))
-        self.platform_label.pack(side="right", padx=24)
-        tk.Label(topbar, text="v1.0.0-mvp", bg="#16191D", fg=COLORS["text_secondary"], font=("Consolas", 10)).pack(side="right", padx=12)
+        self._build_topbar()
 
-        body = ttk.Frame(self.root, padding=16)
+        body = tk.Frame(self.root, bg=COLORS["base"], padx=20, pady=20)
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=0, minsize=280)
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
 
-        left = ttk.Frame(body, style="Card.TFrame", padding=16)
+        self._build_left_card(body)
+        self._build_right_panel(body)
+        self._build_log_bar()
+
+    def _build_topbar(self) -> None:
+        topbar = tk.Frame(self.root, bg=COLORS["topbar"], height=54)
+        topbar.pack(side="top", fill="x")
+        topbar.pack_propagate(False)
+
+        brand = tk.Frame(topbar, bg=COLORS["topbar"])
+        brand.pack(side="left", padx=24)
+        self.service_dot = tk.Label(brand, text="●", bg=COLORS["topbar"], fg=COLORS["green"],
+                                     font=(FONT_SANS, 14))
+        self.service_dot.pack(side="left", padx=(0, 8))
+        tk.Label(brand, text="VOBE", bg=COLORS["topbar"], fg=COLORS["text"],
+                 font=(FONT_SANS, 17, "bold")).pack(side="left")
+        self.service_label = tk.Label(brand, text="● 服务运行中", bg=COLORS["topbar"],
+                                      fg=COLORS["green"], font=(FONT_SANS, 10))
+        self.service_label.pack(side="left", padx=16)
+
+        meta = tk.Frame(topbar, bg=COLORS["topbar"])
+        meta.pack(side="right", padx=24)
+        self.platform_label = tk.Label(meta, text="--", bg=COLORS["topbar"], fg=COLORS["text_secondary"],
+                                       font=(FONT_MONO, 10))
+        self.platform_label.pack(side="right", padx=12)
+        tk.Label(meta, text="v1.0.0-mvp", bg=COLORS["topbar"], fg=COLORS["text_secondary"],
+                 font=(FONT_MONO, 10)).pack(side="right", padx=12)
+
+    def _build_left_card(self, body: tk.Frame) -> None:
+        left = Card(body, "扫码连接入口", padx=16, pady=16)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
-        ttk.Label(left, text="扫码连接入口", style="Title.TLabel").pack(anchor="w")
-        self.qr_canvas = tk.Label(left, bg="#FFFFFF", width=150, height=150)
-        self.qr_canvas.pack(pady=(12, 12))
 
-        url_row = tk.Frame(left, bg=COLORS["base"], highlightbackground=COLORS["border"], highlightthickness=1)
-        url_row.pack(fill="x")
-        self.url_label = tk.Label(url_row, text="--", bg=COLORS["base"], fg=COLORS["text"], font=("Consolas", 11))
+        self.qr_canvas = tk.Label(left.body, bg="#FFFFFF", width=150, height=150)
+        self.qr_canvas.pack(pady=(0, 14))
+
+        url_row = tk.Frame(left.body, bg=COLORS["base"], highlightbackground=COLORS["border"],
+                           highlightthickness=1)
+        url_row.pack(fill="x", pady=(0, 12))
+        self.url_label = tk.Label(url_row, text="--", bg=COLORS["base"], fg=COLORS["text"],
+                                  font=(FONT_MONO, 10))
         self.url_label.pack(side="left", padx=10, pady=10)
-        self.copy_btn = tk.Button(url_row, text="复制", bg=COLORS["hover"], fg=COLORS["cyan"], relief="flat", padx=8, command=self.copy_url)
-        self.copy_btn.pack(side="right", padx=(0, 10))
-        self.open_btn = tk.Button(url_row, text="打开", bg=COLORS["hover"], fg=COLORS["cyan"], relief="flat", padx=8, command=self.open_url)
-        self.open_btn.pack(side="right", padx=10)
+        self.open_btn = tk.Button(url_row, text="打开", bg=COLORS["hover"], fg=COLORS["cyan"],
+                                  relief="flat", padx=8, command=self.open_url)
+        self.open_btn.pack(side="right", padx=(0, 8))
+        self.copy_btn = tk.Button(url_row, text="复制", bg=COLORS["hover"], fg=COLORS["cyan"],
+                                  relief="flat", padx=8, command=self.copy_url)
+        self.copy_btn.pack(side="right", padx=8)
 
-        pair_box = tk.Frame(left, bg="#171E22", highlightbackground=COLORS["cyan"], highlightthickness=1)
-        pair_box.pack(fill="x", pady=(12, 12))
-        tk.Label(pair_box, text="6 位配对码（鉴权用）", bg="#171E22", fg=COLORS["text_secondary"], font=("Segoe UI", 10)).pack(pady=(10, 4))
-        self.pair_label = tk.Label(pair_box, text="------", bg="#171E22", fg=COLORS["cyan"], font=("Consolas", 24, "bold"))
+        pair_box = tk.Frame(left.body, bg="#171E22", highlightbackground=COLORS["cyan"],
+                            highlightthickness=1)
+        pair_box.pack(fill="x", pady=(0, 12))
+        tk.Label(pair_box, text="6 位配对码（鉴权用）", bg="#171E22", fg=COLORS["text_secondary"],
+                 font=(FONT_SANS, 10)).pack(pady=(10, 4))
+        self.pair_label = tk.Label(pair_box, text="------", bg="#171E22", fg=COLORS["cyan"],
+                                   font=(FONT_MONO, 24, "bold"))
         self.pair_label.pack(pady=(0, 10))
 
-        self.nic_label = tk.Label(left, text="当前网卡：--", bg=COLORS["surface"], fg=COLORS["text_secondary"], font=("Consolas", 10))
+        self.nic_label = tk.Label(left.body, text="当前网卡：--", bg=COLORS["surface"],
+                                  fg=COLORS["text_secondary"], font=(FONT_MONO, 10), anchor="w")
         self.nic_label.pack(anchor="w")
 
-        right = ttk.Frame(body, style="Card.TFrame")
+    def _build_right_panel(self, body: tk.Frame) -> None:
+        right = tk.Frame(body, bg=COLORS["base"])
         right.grid(row=0, column=1, sticky="nsew")
         right.rowconfigure(1, weight=1)
 
-        ttk.Label(right, text="实时链路监控", style="Title.TLabel").pack(anchor="w", padx=16, pady=(16, 10))
-        metrics = tk.Frame(right, bg=COLORS["surface"])
-        metrics.pack(fill="x", padx=16)
+        monitor = Card(right, "实时链路监控")
+        monitor.pack(fill="x", pady=(0, 16))
+        metrics = tk.Frame(monitor.body, bg=COLORS["surface"])
+        metrics.pack(fill="x")
         metrics.columnconfigure((0, 1, 2), weight=1, uniform="metric")
 
-        self.conn_value = self._metric_card(metrics, 0, "手机端连接状态")
-        self.audio_value = self._metric_card(metrics, 1, "音频上行状态")
-        self.last_value = self._metric_card(metrics, 2, "最近键鼠指令")
+        self.conn_value, self.conn_sub = self._metric_card(metrics, 0, "手机端连接状态")
+        self.audio_value, self.audio_sub = self._metric_card(metrics, 1, "音频上行状态")
+        self.last_value, self.last_sub = self._metric_card(metrics, 2, "最近键鼠指令")
 
-        config_card = ttk.Frame(right, style="Card.TFrame", padding=16)
-        config_card.pack(fill="x", padx=16, pady=16)
-        ttk.Label(config_card, text="快捷配置（config.json）", style="Title.TLabel").pack(anchor="w", pady=(0, 12))
-        config_grid = tk.Frame(config_card, bg=COLORS["surface"])
-        config_grid.pack(fill="x")
-        config_grid.columnconfigure((0, 1), weight=1)
-        self.sensitivity_label = self._config_row(config_grid, 0, 0, "鼠标灵敏度", "范围 0.2 - 3.0")
-        self.mode_label = self._config_row(config_grid, 0, 1, "输入法语音热键模式", "hold / toggle")
-        self.save_label = self._config_row(config_grid, 1, 0, "音频本地落盘", "./recordings/")
-        self.device_label = self._config_row(config_grid, 1, 1, "默认麦克风切换", "一期默认关闭")
+        config_card = Card(right, "快捷配置（config.json）")
+        config_card.pack(fill="x")
+        grid = tk.Frame(config_card.body, bg=COLORS["surface"])
+        grid.pack(fill="x")
+        grid.columnconfigure((0, 1), weight=1)
+        self.sensitivity_label = self._config_row(grid, 0, 0, "鼠标灵敏度", "范围 0.2 - 3.0")
+        self.mode_label = self._config_row(grid, 0, 1, "输入法语音热键模式", "hold / toggle")
+        self.save_label = self._config_row(grid, 1, 0, "音频本地落盘", "./recordings/")
+        self.device_label = self._config_row(grid, 1, 1, "默认麦克风切换", "一期默认关闭")
 
-        log_box = tk.Frame(self.root, bg="#0D0F12", height=120)
-        log_box.pack(side="bottom", fill="x")
-        self.log_text = tk.Text(log_box, bg="#0D0F12", fg=COLORS["text_secondary"], font=("Consolas", 10), relief="flat", wrap="word")
-        self.log_text.pack(fill="both", padx=24, pady=12)
-        self.log_text.configure(state="disabled")
-
-    def _metric_card(self, parent: tk.Frame, col: int, title: str) -> tk.Label:
-        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"], highlightthickness=1, padx=12, pady=12)
+    def _metric_card(self, parent: tk.Frame, col: int, title: str) -> tuple[tk.Label, tk.Label]:
+        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"],
+                        highlightthickness=1, padx=12, pady=12)
         card.grid(row=0, column=col, sticky="nsew", padx=(0, 10) if col < 2 else 0)
-        tk.Label(card, text=title, bg=COLORS["base"], fg=COLORS["text_secondary"], font=("Segoe UI", 10)).pack(anchor="w")
-        value = tk.Label(card, text="—", bg=COLORS["base"], fg=COLORS["text"], font=("Segoe UI", 13, "bold"))
+        tk.Label(card, text=title, bg=COLORS["base"], fg=COLORS["text_secondary"],
+                 font=(FONT_SANS, 10)).pack(anchor="w")
+        value = tk.Label(card, text="—", bg=COLORS["base"], fg=COLORS["text"],
+                         font=(FONT_SANS, 13, "bold"))
         value.pack(anchor="w", pady=(6, 0))
-        sub = tk.Label(card, text="", bg=COLORS["base"], fg=COLORS["text_secondary"], font=("Consolas", 9))
+        sub = tk.Label(card, text="", bg=COLORS["base"], fg=COLORS["text_secondary"],
+                       font=(FONT_MONO, 9))
         sub.pack(anchor="w", pady=(6, 0))
-        self._set_sub(card, sub)
-        return value
-
-    @staticmethod
-    def _set_sub(card: tk.Frame, sub: tk.Label) -> None:
-        card.sub_label = sub  # type: ignore[attr-defined]
+        return value, sub
 
     def _config_row(self, parent: tk.Frame, row: int, col: int, label: str, sub: str) -> tk.Label:
-        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"], highlightthickness=1, padx=12, pady=10)
-        card.grid(row=row, column=col, sticky="nsew", pady=(0, 10) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
-        tk.Label(card, text=label, bg=COLORS["base"], fg=COLORS["text"], font=("Segoe UI", 11)).pack(anchor="w")
-        tk.Label(card, text=sub, bg=COLORS["base"], fg=COLORS["text_secondary"], font=("Segoe UI", 9)).pack(anchor="w", pady=(2, 0))
-        value = tk.Label(card, text="--", bg=COLORS["base"], fg=COLORS["cyan"], font=("Consolas", 11, "bold"))
+        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"],
+                        highlightthickness=1, padx=12, pady=10)
+        card.grid(row=row, column=col, sticky="nsew",
+                  pady=(0, 10) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
+        tk.Label(card, text=label, bg=COLORS["base"], fg=COLORS["text"],
+                 font=(FONT_SANS, 11)).pack(anchor="w")
+        tk.Label(card, text=sub, bg=COLORS["base"], fg=COLORS["text_secondary"],
+                 font=(FONT_SANS, 9)).pack(anchor="w", pady=(2, 0))
+        value = tk.Label(card, text="--", bg=COLORS["base"], fg=COLORS["cyan"],
+                         font=(FONT_MONO, 11, "bold"))
         value.pack(anchor="e")
         return value
+
+    def _build_log_bar(self) -> None:
+        log_box = tk.Frame(self.root, bg=COLORS["log"], height=110)
+        log_box.pack(side="bottom", fill="x")
+        log_box.pack_propagate(False)
+        self.log_header = tk.Label(log_box, text="▸ 诊断日志（已过滤高频 mouse_move 坐标）",
+                                   bg=COLORS["log"], fg=COLORS["text"], font=(FONT_SANS, 10),
+                                   anchor="w")
+        self.log_header.pack(fill="x", padx=24, pady=(10, 0))
+        self.log_text = tk.Text(log_box, bg=COLORS["log"], fg=COLORS["text_secondary"],
+                                font=(FONT_MONO, 10), relief="flat", wrap="word", height=4)
+        self.log_text.pack(fill="both", padx=24, pady=8)
+        self.log_text.configure(state="disabled")
 
     def start_server(self) -> None:
         threading.Thread(target=self._server_thread, daemon=True).start()
@@ -192,8 +243,6 @@ class VobeDashboard:
         await self._site.start()
 
     async def _collect_status_loop(self) -> None:
-        import urllib.request
-
         url = f"http://127.0.0.1:{self.cfg['port']}/api/status"
         while not self._stop_event.is_set():
             try:
@@ -228,10 +277,10 @@ class VobeDashboard:
         connected = int(self.status.get("connected", 0)) > 0
         if connected:
             self.conn_value.configure(text="● 已连接", fg=COLORS["green"])
-            self.conn_value.master.sub_label.configure(text=f"{ip} · {self.status.get('session_uptime', '本次会话')}")
+            self.conn_sub.configure(text=f"{ip} · {self.status.get('session_uptime', '本次会话')}")
         else:
             self.conn_value.configure(text="● 未连接", fg=COLORS["red"])
-            self.conn_value.master.sub_label.configure(text="等待手机接入")
+            self.conn_sub.configure(text="等待手机接入")
 
         stats = self.status.get("audio", {}).get("stats", {})
         frames = int(stats.get("frames", 0))
@@ -239,10 +288,10 @@ class VobeDashboard:
             self.audio_value.configure(text="● 采集中", fg=COLORS["amber"])
         else:
             self.audio_value.configure(text="● 待机", fg=COLORS["text_disabled"])
-        self.audio_value.master.sub_label.configure(text=f"WebM/Opus · {frames} 分片")
+        self.audio_sub.configure(text=f"WebM/Opus · {frames} 分片")
 
         self.last_value.configure(text=str(self.status.get("last_instruction", "—")))
-        self.last_value.master.sub_label.configure(text=self.status.get("last_instruction_time") or "暂无记录")
+        self.last_sub.configure(text=self.status.get("last_instruction_time") or "暂无记录")
 
         mouse = self.status.get("mouse", {})
         self.sensitivity_label.configure(text=f"{float(mouse.get('sensitivity', 1.0)):.1f}x")

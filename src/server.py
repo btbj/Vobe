@@ -230,7 +230,6 @@ class VobeServer:
     def build_app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/", self.index_handler)
-        app.router.add_get("/desktop", self.desktop_handler)
         app.router.add_get("/ws", self.ws_handler)
         app.router.add_get("/api/status", self.status_handler)
         app.router.add_get("/api/qrcode", self.qrcode_handler)
@@ -240,10 +239,6 @@ class VobeServer:
     async def index_handler(self, request: web.Request) -> web.Response:
         index_path = config.STATIC_DIR / "index.html"
         return web.FileResponse(index_path)
-
-    async def desktop_handler(self, request: web.Request) -> web.Response:
-        desktop_path = config.STATIC_DIR / "desktop.html"
-        return web.FileResponse(desktop_path)
 
 
 def create_app(cfg: dict, logger: logging.Logger) -> web.Application:
