@@ -64,7 +64,7 @@ python -m src.main
 - 网页麦克风采集 WebM/Opus 分片并上传落盘。
 - 二维码图片接口、快捷按键配置下发、音频上传帧数/字节统计。
 - 触控板与滚轮抬起惯性衰减、前后端配置读取。
-- 二期优化：手机端灵敏度/滚轮灵敏度滑块（运行期写回 config.json）、录音电平条与峰值诊断、默认麦克风自动切换/恢复（Windows COM，可配置 `audio.auto_switch_input`）、虚拟声卡实时输出（PyAV 解码 WebM/Opus → sounddevice 写入 CABLE Input，`audio.rt_output_enabled` 控制）、可选 UDP 局域网发现（`discovery.enabled`）、连接设备列表与默认输入状态展示。
+- 二期优化：手机端灵敏度/滚轮灵敏度滑块（运行期写回 config.json）、录音电平条与峰值诊断、默认麦克风自动切换/恢复（Windows COM，可配置 `audio.auto_switch_input`）、虚拟声卡实时输出（PyAV 解码 WebM/Opus → sounddevice 写入 CABLE Input，`audio.rt_output_enabled` 控制）、电脑看板语音输入法热键点击热修改（触发类型/交互模式/组合键）、手机端按热键模式发送对应标签并支持按住/单击两种交互、可选 UDP 局域网发现（`discovery.enabled`）、连接设备列表与默认输入状态展示。
 - 平台抽象层隔离 Windows 专有调用；macOS / Linux 后续补齐。
 
 ## 打包为 Windows exe

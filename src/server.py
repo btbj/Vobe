@@ -217,7 +217,7 @@ class VobeServer:
             self.rt_output.stop()
             self.logger.info("音频结束")
         elif mtype == "ime_voice_start":
-            self._ime_trigger_start()
+            self._ime_trigger_start(str(msg.get("label") or "").strip())
         elif mtype == "ime_voice_end":
             self._ime_trigger_end()
         elif mtype == "key":
@@ -356,8 +356,10 @@ class VobeServer:
             hotkey = "ctrl+win"
         return hotkey
 
-    def _ime_trigger_start(self) -> None:
+    def _ime_trigger_start(self, label: str = "") -> None:
         hotkey = self._ime_hotkey()
+        if label:
+            self._record_instruction(label)
         if not hotkey:
             self.logger.info("输入法语音热键未启用或热键为空")
             return

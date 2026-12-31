@@ -15,6 +15,9 @@ from src.server import create_app
 async def main() -> None:
     config.ensure_dirs()
     cfg = config.load_config()
+    # 自检不触碰真实设备：不切换默认麦克风、不打开虚拟声卡输出
+    cfg["audio"]["auto_switch_input"] = False
+    cfg["audio"]["rt_output_enabled"] = False
     import logging
 
     logger = logging.getLogger("vobe-selftest")
@@ -58,6 +61,13 @@ async def main() -> None:
             conf = json.loads((await ws.receive()).data)
             assert conf["type"] == "config" and "default_input" in conf
             print("OK 配置查询包含默认麦克风状态")
+
+            await ws.send_str(json.dumps({"type": "ime_voice_start", "label": "语音热键：未启用"}))
+            async with session.get(f"{base}/api/status") as resp:
+                st = await resp.json()
+            assert st["last_instruction"] == "语音热键：未启用", st["last_instruction"]
+            print("OK 语音热键标签写入最近指令")
+            await ws.send_str(json.dumps({"type": "ime_voice_end", "label": "语音热键：未启用"}))
 
             await ws.send_str(json.dumps({"type": "debug", "bytes": 128, "peak": 512}))
 

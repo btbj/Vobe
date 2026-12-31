@@ -27,6 +27,7 @@
   const drawerClients = document.getElementById('drawer-clients');
   const drawerMicSwitch = document.getElementById('drawer-mic-switch');
   const drawerRtOutput = document.getElementById('drawer-rt-output');
+  const imeTag = document.getElementById('ime-tag');
 
   let ws = null;
   let authed = false;
@@ -56,6 +57,7 @@
   let wheelInertiaTimer = null;
   let rafPending = false;
   let pendingMove = { dx: 0, dy: 0 };
+  let imeMode = 'hold';
 
   function setStatus(state, text) {
     statusDot.className = `dot ${state}`;
@@ -117,6 +119,55 @@
     wheelValue.textContent = `${ratio.toFixed(1)}x`;
   }
 
+  function prettyHotkey(code) {
+    const names = {
+      ctrl: 'Ctrl', control: 'Ctrl', shift: 'Shift', alt: 'Alt', win: 'Win', enter: 'Enter',
+      return: 'Enter', backspace: 'Backspace', tab: 'Tab', escape: 'Esc', esc: 'Esc', space: 'Space',
+      delete: 'Delete', del: 'Delete', home: 'Home', end: 'End', left: 'Left', up: 'Up',
+      right: 'Right', down: 'Down', capslock: 'CapsLock',
+    };
+    return String(code || '').split('+').map((p) => p.trim()).filter(Boolean).map((p) => {
+      const low = p.toLowerCase();
+      if (low.startsWith('right+')) {
+        const base = low.split('+')[1];
+        return '右' + (names[base] || base.toUpperCase());
+      }
+      if (names[low]) return names[low];
+      if (low.length === 1) return low.toUpperCase();
+      if (/^f\d+$/.test(low)) return low.toUpperCase();
+      return low.charAt(0).toUpperCase() + low.slice(1);
+    }).join('+');
+  }
+
+  function imeInfo() {
+    const ime = status.ime || {};
+    const trigger = String(ime.voice_trigger || 'off').toLowerCase();
+    const mode = String(ime.voice_mode || 'hold').toLowerCase() === 'toggle' ? 'toggle' : 'hold';
+    let hotkey = String(ime.voice_hotkey || '').trim();
+    if (trigger === 'wechat' && !hotkey) hotkey = 'ctrl+win';
+    const triggerNames = { off: '未启用', none: '未启用', wechat: '微信输入法', doubao: '豆包输入法', custom: '自定义' };
+    const enabled = trigger !== 'off' && trigger !== 'none' && trigger !== '' && !!hotkey;
+    return { trigger, mode, hotkey, enabled, triggerName: triggerNames[trigger] || trigger };
+  }
+
+  function idleLabel() { return imeInfo().mode === 'toggle' ? '单击说话' : '按住说话'; }
+  function activeLabel() { return imeInfo().mode === 'toggle' ? '单击结束' : '松开结束'; }
+
+  function imeTagText() {
+    const info = imeInfo();
+    if (!info.enabled) return '语音热键：未启用';
+    const modeText = info.mode === 'toggle' ? '单击切换' : '按住说话';
+    return `语音热键：${info.triggerName} · ${prettyHotkey(info.hotkey)}（${modeText}）`;
+  }
+
+  function applyImeToUI() {
+    imeMode = imeInfo().mode;
+    if (imeTag) imeTag.textContent = imeTagText();
+    if (isMicAvailable()) {
+      micLabel.textContent = recording ? activeLabel() : idleLabel();
+    }
+  }
+
   function applyStatusToUI(st) {
     if (!st) return;
     drawerClients.textContent = String(st.connected || 0);
@@ -128,6 +179,7 @@
     else drawerRtOutput.textContent = rt.enabled === false ? '未启用' : '待机';
     drawerRtOutput.title = rt.error || rt.device || '';
     applyConfigToUI();
+    applyImeToUI();
   }
 
   async function fetchStatus() {
@@ -136,7 +188,7 @@
       status = await res.json();
       serverAddr.textContent = location.host;
       platformEl.textContent = status.platform || 'unknown';
-      pairInput.value = status.pair_code || '';
+      if (document.activeElement !== pairInput) pairInput.value = status.pair_code || '';
       document.title = status.title || 'VOBE';
       renderShortcuts();
       detectMicPermission();
@@ -174,8 +226,10 @@
       if (msg.type === 'config') {
         status.mouse = msg.mouse || status.mouse;
         status.shortcuts = msg.shortcuts || status.shortcuts;
+        if (msg.ime) status.ime = msg.ime;
         renderShortcuts();
         applyConfigToUI();
+        applyImeToUI();
       }
       if (msg.type === 'error') audioInfo.textContent = msg.message || '错误';
     };
@@ -401,7 +455,7 @@
       starting = false;
       micPermission.textContent = '权限被拒绝';
       audioInfo.textContent = '麦克风不可用：' + (err.message || err.name || '未知错误');
-      micLabel.textContent = '按住说话';
+      micLabel.textContent = idleLabel();
       return;
     }
     starting = false;
@@ -410,8 +464,8 @@
     // 此时手指已抬起或连接已断开，就不能进入录音状态，否则两端状态会错位。
     if (!buttonHeld || !authed || !ws || ws.readyState !== WebSocket.OPEN) {
       releaseStream(stream);
-      micLabel.textContent = '按住说话';
-      if (authed) audioInfo.textContent = '麦克风已就绪，请按住说话';
+      micLabel.textContent = idleLabel();
+      if (authed) audioInfo.textContent = `麦克风已就绪，请${imeMode === 'toggle' ? '单击' : '按住'}说话`;
       setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
       return;
     }
@@ -423,7 +477,7 @@
       releaseStream(stream);
       micStream = null;
       audioInfo.textContent = '录音初始化失败：' + (err.message || err.name);
-      micLabel.textContent = '按住说话';
+      micLabel.textContent = idleLabel();
       return;
     }
     framesReceived = 0;
@@ -441,41 +495,49 @@
     recording = true;
     startLevelMeter(stream);
     micBtn.classList.add('recording');
-    micLabel.textContent = '松开结束';
-    send({ type: 'ime_voice_start' });
+    micLabel.textContent = activeLabel();
+    send({ type: 'ime_voice_start', label: imeTagText(), mode: imeMode });
     send({ type: 'audio_start' });
     setStatus('amber', '录音推流中');
   }
 
   function stopRecording() {
     if (!recording) {
-      if (starting) micLabel.textContent = '按住说话';
+      if (starting) micLabel.textContent = idleLabel();
       return;
     }
     recording = false;
     micBtn.classList.remove('recording');
-    micLabel.textContent = '按住说话';
+    micLabel.textContent = idleLabel();
     if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
     stopLevelMeter();
     releaseStream(mediaRecorder?.stream || micStream);
     micStream = null;
     send({ type: 'audio_end' });
-    send({ type: 'ime_voice_end' });
+    send({ type: 'ime_voice_end', label: imeTagText() });
     updateAudioStats();
     setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
   }
 
   micBtn.addEventListener('touchstart', (e) => {
     e.preventDefault();
+    if (imeInfo().mode === 'toggle') {
+      // 单击切换模式：点一下开始，再点一下结束
+      if (recording) { buttonHeld = false; stopRecording(); }
+      else { buttonHeld = true; startRecording(); }
+      return;
+    }
     buttonHeld = true;
     startRecording();
   });
   micBtn.addEventListener('touchend', (e) => {
     e.preventDefault();
+    if (imeInfo().mode === 'toggle') return;
     buttonHeld = false;
     stopRecording();
   });
   micBtn.addEventListener('touchcancel', () => {
+    if (imeInfo().mode === 'toggle') return;
     buttonHeld = false;
     stopRecording();
   });
@@ -516,6 +578,9 @@
       stopRecording();
     }
   });
+
+  // 定期刷新状态，让电脑端看板热修改语音热键后手机端标签和按钮文案能及时同步
+  setInterval(() => { if (!document.hidden) fetchStatus(); }, 5000);
 
   fetchStatus().then(connect);
 })();

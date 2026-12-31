@@ -184,7 +184,7 @@ class VobeDashboard:
         grid.pack(fill="x")
         grid.columnconfigure((0, 1), weight=1)
         self.sensitivity_label = self._config_row(grid, 0, 0, "鼠标灵敏度", "范围 0.2 - 3.0")
-        self.mode_label = self._config_row(grid, 0, 1, "输入法语音热键模式", "hold / toggle")
+        self.hotkey_label = self._hotkey_row(grid, 0, 1)
         self.save_label = self._config_row(grid, 1, 0, "音频本地落盘", "./recordings/")
         self.device_label = self._config_row(grid, 1, 1, "默认麦克风切换", "一期默认关闭")
 
@@ -215,6 +215,185 @@ class VobeDashboard:
                          font=(FONT_MONO, 11, "bold"))
         value.pack(anchor="e")
         return value
+
+    def _hotkey_row(self, parent: tk.Frame, row: int, col: int) -> tk.Label:
+        """快捷配置区：语音输入法热键选项，点击卡片弹出编辑框热修改。"""
+        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["cyan"],
+                        highlightthickness=1, padx=12, pady=10)
+        card.grid(row=row, column=col, sticky="nsew",
+                  pady=(0, 10) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
+        title = tk.Label(card, text="语音输入法热键", bg=COLORS["base"], fg=COLORS["text"],
+                         font=(FONT_SANS, 11))
+        title.pack(anchor="w")
+        hint = tk.Label(card, text="点击修改 · 保存即生效", bg=COLORS["base"],
+                        fg=COLORS["text_secondary"], font=(FONT_SANS, 9))
+        hint.pack(anchor="w", pady=(2, 0))
+        value = tk.Label(card, text="--", bg=COLORS["base"], fg=COLORS["cyan"],
+                         font=(FONT_MONO, 11, "bold"))
+        value.pack(anchor="e")
+        for widget in (card, title, hint, value):
+            widget.configure(cursor="hand2")
+            widget.bind("<Button-1>", lambda _e: self.open_hotkey_dialog())
+        return value
+
+    # ---- 语音输入法热键配置 ----
+    TRIGGERS = [("不启用", "off"), ("微信输入法", "wechat"), ("豆包输入法", "doubao"), ("自定义", "custom")]
+    MODES = [("按住说话", "hold"), ("单击切换", "toggle")]
+    HOTKEY_NAMES = {
+        "ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift", "alt": "Alt", "win": "Win",
+        "enter": "Enter", "return": "Enter", "backspace": "Backspace", "tab": "Tab",
+        "escape": "Esc", "esc": "Esc", "space": "Space", "delete": "Delete", "del": "Delete",
+        "home": "Home", "end": "End", "left": "Left", "up": "Up", "right": "Right", "down": "Down",
+        "capslock": "CapsLock",
+    }
+    HOTKEY_NAMED_KEYS = {
+        "ctrl", "control", "shift", "alt", "win", "enter", "return", "backspace", "back", "tab",
+        "escape", "esc", "space", "delete", "del", "home", "end", "left", "up", "right", "down",
+        "capslock", ";", "=", ",", "-", ".", "/", "`", "[", "\\", "]", "'",
+    }
+    HOTKEY_NAMED_KEYS.update({f"f{i}" for i in range(1, 13)})
+
+    def _valid_hotkey(self, code: str) -> bool:
+        parts = [p.strip() for p in str(code or "").split("+") if p.strip()]
+        if not parts:
+            return False
+        for part in parts:
+            low = part.lower()
+            if low.startswith("right+"):
+                if low.split("+", 1)[1] not in ("ctrl", "control", "shift", "alt"):
+                    return False
+                continue
+            if low in self.HOTKEY_NAMED_KEYS:
+                continue
+            if len(low) == 1 and (low.isalnum()):
+                continue
+            return False
+        return True
+
+    def _pretty_hotkey(self, code: str) -> str:
+        out = []
+        for part in [p.strip() for p in str(code or "").split("+") if p.strip()]:
+            low = part.lower()
+            if low.startswith("right+"):
+                base = low.split("+", 1)[1]
+                out.append("右" + self.HOTKEY_NAMES.get(base, base.upper()))
+                continue
+            if low in self.HOTKEY_NAMES:
+                out.append(self.HOTKEY_NAMES[low])
+            elif len(low) == 1:
+                out.append(low.upper())
+            elif low.startswith("f") and low[1:].isdigit():
+                out.append("F" + low[1:])
+            else:
+                out.append(low.capitalize())
+        return "+".join(out) if out else "未绑定"
+
+    def _effective_hotkey(self, ime: dict) -> str:
+        trigger = str(ime.get("voice_trigger", "off")).lower()
+        if trigger in ("off", "none", ""):
+            return ""
+        hotkey = str(ime.get("voice_hotkey", "") or "").strip()
+        if trigger == "wechat" and not hotkey:
+            hotkey = "ctrl+win"
+        return hotkey
+
+    def _describe_hotkey(self, ime: dict) -> str:
+        hotkey = self._effective_hotkey(ime)
+        if not hotkey:
+            return "未启用"
+        mode = "单击" if str(ime.get("voice_mode", "hold")).lower() == "toggle" else "按住"
+        return f"{self._pretty_hotkey(hotkey)} · {mode}"
+
+    def open_hotkey_dialog(self) -> None:
+        ime = self.cfg.setdefault("ime", {"voice_trigger": "off", "voice_mode": "hold", "voice_hotkey": ""})
+        win = tk.Toplevel(self.root)
+        win.title("语音输入法热键")
+        win.configure(bg=COLORS["base"])
+        win.resizable(False, False)
+        win.transient(self.root)
+        win.grab_set()
+        win.geometry("420x300+%d+%d" % (self.root.winfo_rootx() + 300, self.root.winfo_rooty() + 160))
+
+        wrap = tk.Frame(win, bg=COLORS["base"], padx=20, pady=16)
+        wrap.pack(fill="both", expand=True)
+        tk.Label(wrap, text="输入法语音热键", bg=COLORS["base"], fg=COLORS["text"],
+                 font=(FONT_SANS, 12, "bold")).pack(anchor="w")
+        tk.Label(wrap, text="手机按住说话时，电脑端据此用 SendInput 触发输入法语音热键；保存后立即生效并写入 config.json。",
+                 bg=COLORS["base"], fg=COLORS["text_secondary"], font=(FONT_SANS, 9),
+                 wraplength=380, justify="left").pack(anchor="w", pady=(4, 12))
+
+        trigger_map = dict(self.TRIGGERS)
+        mode_map = dict(self.MODES)
+        trigger_names = [name for name, _ in self.TRIGGERS]
+        mode_names = [name for name, _ in self.MODES]
+
+        row1 = tk.Frame(wrap, bg=COLORS["base"])
+        row1.pack(fill="x", pady=(0, 10))
+        tk.Label(row1, text="触发类型", bg=COLORS["base"], fg=COLORS["text_secondary"],
+                 font=(FONT_SANS, 10), width=10, anchor="w").pack(side="left")
+        trigger_var = tk.StringVar(value=trigger_map.get(str(ime.get("voice_trigger", "off")), "不启用"))
+        trigger_box = ttk.Combobox(row1, textvariable=trigger_var, values=trigger_names,
+                                   state="readonly", width=20)
+        trigger_box.pack(side="left")
+
+        row2 = tk.Frame(wrap, bg=COLORS["base"])
+        row2.pack(fill="x", pady=(0, 10))
+        tk.Label(row2, text="交互模式", bg=COLORS["base"], fg=COLORS["text_secondary"],
+                 font=(FONT_SANS, 10), width=10, anchor="w").pack(side="left")
+        mode_var = tk.StringVar(value=mode_map.get(str(ime.get("voice_mode", "hold")), "按住说话"))
+        mode_box = ttk.Combobox(row2, textvariable=mode_var, values=mode_names,
+                                state="readonly", width=20)
+        mode_box.pack(side="left")
+
+        row3 = tk.Frame(wrap, bg=COLORS["base"])
+        row3.pack(fill="x", pady=(0, 6))
+        tk.Label(row3, text="组合键", bg=COLORS["base"], fg=COLORS["text_secondary"],
+                 font=(FONT_SANS, 10), width=10, anchor="w").pack(side="left")
+        hotkey_var = tk.StringVar(value=str(ime.get("voice_hotkey", "") or ""))
+        hotkey_entry = tk.Entry(row3, textvariable=hotkey_var, bg=COLORS["surface"],
+                                fg=COLORS["text"], insertbackground=COLORS["text"],
+                                relief="flat", font=(FONT_MONO, 11), width=22)
+        hotkey_entry.pack(side="left", ipady=4)
+        tk.Label(wrap, text="写法：ctrl+win、right+alt、ctrl+shift+f；微信输入法留空默认 ctrl+win。",
+                 bg=COLORS["base"], fg=COLORS["text_secondary"], font=(FONT_SANS, 9),
+                 wraplength=380, justify="left").pack(anchor="w", pady=(0, 4))
+        error_label = tk.Label(wrap, text="", bg=COLORS["base"], fg=COLORS["red"],
+                               font=(FONT_SANS, 9))
+        error_label.pack(anchor="w")
+
+        def on_trigger_change(_event=None):
+            if trigger_map.get(trigger_var.get()) == "wechat" and not hotkey_var.get().strip():
+                hotkey_var.set("ctrl+win")
+
+        trigger_box.bind("<<ComboboxSelected>>", on_trigger_change)
+
+        btns = tk.Frame(wrap, bg=COLORS["base"])
+        btns.pack(fill="x", pady=(10, 0))
+
+        def save():
+            trigger = trigger_map.get(trigger_var.get(), "off")
+            mode = mode_map.get(mode_var.get(), "hold")
+            raw = hotkey_var.get().strip().lower().replace(" ", "")
+            if trigger != "off" and raw and not self._valid_hotkey(raw):
+                error_label.configure(text="组合键写法无效，请检查按键名称（如 ctrl+win）")
+                return
+            ime["voice_trigger"] = trigger
+            ime["voice_mode"] = mode
+            ime["voice_hotkey"] = "" if trigger == "off" else raw
+            try:
+                config.save_config(self.cfg)
+            except Exception as exc:
+                self.logger.warning("保存 config.json 失败: %s", exc)
+            self.append_log(f"语音热键已更新: {self._describe_hotkey(ime)}")
+            self.logger.info("语音热键配置已更新: %s", ime)
+            self.hotkey_label.configure(text=self._describe_hotkey(ime))
+            win.destroy()
+
+        tk.Button(btns, text="取消", bg=COLORS["hover"], fg=COLORS["text_secondary"], relief="flat",
+                  padx=14, pady=5, command=win.destroy).pack(side="right")
+        tk.Button(btns, text="保存", bg=COLORS["cyan"], fg="#0A0B0E", relief="flat",
+                  padx=16, pady=5, command=save).pack(side="right", padx=(0, 10))
+        win.bind("<Escape>", lambda _e: win.destroy())
 
     def _build_log_bar(self) -> None:
         log_box = tk.Frame(self.root, bg=COLORS["log"], height=110)
@@ -373,7 +552,10 @@ class VobeDashboard:
 
         mouse = self.status.get("mouse", {})
         self.sensitivity_label.configure(text=f"{float(mouse.get('sensitivity', 1.0)):.1f}x")
-        self.mode_label.configure(text=self.status.get("ime", {}).get("voice_mode", "hold"))
+        ime = self.status.get("ime", {})
+        hotkey_text = self._describe_hotkey(ime)
+        self.hotkey_label.configure(text=hotkey_text,
+                                    fg=COLORS["text_disabled"] if hotkey_text == "未启用" else COLORS["cyan"])
         self.save_label.configure(text="已开启" if self.status.get("audio", {}).get("save_enabled") else "已关闭")
         default_input = self.status.get("default_input", {})
         if default_input.get("switched"):

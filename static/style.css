@@ -157,6 +157,7 @@ body {
   transition: width .08s linear;
 }
 .level-bar.hot { background: linear-gradient(90deg, var(--amber), var(--red)); }
+.ime-tag { color: var(--cyan); }
 .voice-btn {
   width: 100%;
   height: 78px;
