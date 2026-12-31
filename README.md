@@ -70,18 +70,18 @@ python -m src.main
 
 ### 前置条件
 
-必须使用标准安装的 Python 3.10+（安装时勾选 tcl/tk，且 `python -c "import tkinter; tkinter.Tk()"` 可正常弹窗）。当前豆包沙箱内置 Python 缺少 Tcl/Tk 运行库，不能产出可用的 GUI exe。
+必须使用带完整 Tcl/Tk 的 Python 3.10+（`py` 启动器可用，且 `py -c "import tkinter; tkinter.Tk()"` 可正常弹窗）。若默认 `python` 指向沙箱/精简 Python，缺 `init.tcl` 时 PyInstaller 会排除 tkinter，产物双击无法打开界面。
 
 ### 打包命令
 
-在标准 Python 环境下进入工程目录：
+在带完整 Tcl/Tk 的 Python 环境下进入工程目录：
 
 ```powershell
-python -m pip install -r requirements.txt
-python -m PyInstaller VOBE.spec --noconfirm --clean
+py -m pip install -r requirements.txt
+py -m PyInstaller VOBE.spec --noconfirm --clean
 ```
 
-产物位于 `dist/VOBE.exe`；分发时保留 exe 同级目录，程序会在 exe 所在目录生成 `logs/` 与 `recordings/`。
+也可双击 `build_exe.bat`。产物位于 `dist/VOBE.exe`；分发时保留 exe 同级目录，程序会在 exe 所在目录生成 `logs/` 与 `recordings/`。
 
 ## 自检
 

@@ -1,3 +1,6 @@
-# 打包脚本（Windows）：在标准 Python 3.10+（含完整 Tcl/Tk）环境执行。
-# 当前沙箱 Python 缺少 Tcl/Tk 运行库，PyInstaller 会排除 tkinter，需在目标标准环境重新打包。
-python -m PyInstaller VOBE.spec --noconfirm --clean
+@echo off
+chcp 65001 >nul
+rem 优先使用带完整 Tcl/Tk 的标准 Python；若默认 python 缺 tkinter，PyInstaller 会排除 GUI。
+where py >nul 2>nul && set "PY=py" || set "PY=python"
+%PY% -m PyInstaller VOBE.spec --noconfirm --clean
+pause
