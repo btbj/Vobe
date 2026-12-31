@@ -82,6 +82,7 @@ class VobeDashboard:
         self._build_styles()
         self._build_layout()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.root.update_idletasks()
 
     def _build_styles(self) -> None:
         self.style = ttk.Style(self.root)
@@ -126,11 +127,15 @@ class VobeDashboard:
                  font=(FONT_MONO, 10)).pack(side="right", padx=12)
 
     def _build_left_card(self, body: tk.Frame) -> None:
-        left = Card(body, "扫码连接入口", padx=16, pady=16)
+        left = Card(body, "扫码连接入口")
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
 
         self.qr_canvas = tk.Label(left.body, bg="#FFFFFF", width=200, height=200)
-        self.qr_canvas.pack(pady=(0, 14))
+        self.qr_canvas.pack(pady=(0, 14), anchor="n")
+        # 先占位一张 200×200 白底图，避免 Tk 把固定尺寸标签按图片缺失收缩。
+        self._qr_image = ImageTk.PhotoImage(Image.new("RGB", (200, 200), "#FFFFFF"))
+        self.qr_canvas.configure(image=self._qr_image)
+        self.qr_canvas.configure(width=200, height=200)
 
         url_row = tk.Frame(left.body, bg=COLORS["base"], highlightbackground=COLORS["border"],
                            highlightthickness=1)
@@ -274,6 +279,7 @@ class VobeDashboard:
         self.platform_label.configure(text=str(self.status.get("platform", "unknown")))
         self.nic_label.configure(text=f"当前网卡：{ip}")
         self._render_qrcode(url)
+        self.root.update_idletasks()
 
         connected = int(self.status.get("connected", 0)) > 0
         if connected:
@@ -305,9 +311,11 @@ class VobeDashboard:
             qr = qrcode.QRCode(border=2, box_size=8)
             qr.add_data(url)
             qr.make(fit=True)
-            img = qr.make_image(fill_color="#111827", back_color="#FFFFFF").convert("RGB")
-            self._qr_image = ImageTk.PhotoImage(img.resize((200, 200)))
-            self.qr_canvas.configure(image=self._qr_image, width=200, height=200)
+            pil_img = qr.make_image(fill_color="#111827", back_color="#FFFFFF").convert("RGB")
+            self._qr_image = ImageTk.PhotoImage(pil_img.resize((200, 200)))
+            self.qr_canvas.configure(image=self._qr_image, width=200, height=200,
+                                     bg="#FFFFFF")
+            self.append_log(f"二维码已生成: {url}")
         except Exception as exc:
             self.append_log(f"二维码生成失败: {exc}")
 
