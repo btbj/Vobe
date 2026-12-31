@@ -7,11 +7,11 @@ import json
 import logging
 import socket
 import ssl
-import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
+import ipaddress
 
 from aiohttp import web, WSMsgType
 import qrcode
@@ -50,15 +50,18 @@ class VobeServer:
         crt = config.CERT_DIR / "vobe.crt"
         key = config.CERT_DIR / "vobe.key"
         if crt.exists() and key.exists():
-            return crt, key
+            try:
+                from cryptography import x509
+                cert = x509.load_pem_x509_certificate(crt.read_bytes())
+                alt = cert.extensions.get_extension_for_class(
+                    x509.SubjectAlternativeName
+                ).value.get_values_for_type(x509.IPAddress)
+                if ipaddress.ip_address(self._lan_ip()) in alt:
+                    return crt, key
+            except Exception:
+                pass
         try:
             self.logger.info("生成本地自签名 HTTPS 证书: %s", cert_host)
-            subprocess.run(
-                [
-                    sys.executable, "-m", "pip", "show", "cryptography"
-                ],
-                check=False, capture_output=True,
-            )
             from cryptography import x509
             from cryptography.hazmat.primitives import hashes, serialization
             from cryptography.hazmat.primitives.asymmetric import rsa

@@ -79,7 +79,7 @@
     if (!window.isSecureContext) {
       micPermission.textContent = '非安全上下文';
       micBtn.classList.add('error');
-      micLabel.textContent = 'HTTP 下无法录音';
+      micLabel.textContent = '请使用 HTTPS 地址打开';
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
