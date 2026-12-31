@@ -3,3 +3,7 @@ qrcode>=7.4
 cryptography>=42.0
 Pillow>=11.0
 pyinstaller>=6.0
+# 二期：虚拟声卡实时输出（WebM/Opus 解码 + 写入虚拟声卡播放端）
+av>=14.0
+sounddevice>=0.5
+numpy>=2.0

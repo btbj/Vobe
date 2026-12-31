@@ -36,6 +36,7 @@ async def main() -> None:
             assert "wheel_ratio" in status["mouse"]
             assert "clients" in status and "default_input" in status and "discovery" in status
             assert "level" in status["audio"]
+            assert "rt_output" in status["audio"]
             print("OK 状态接口:", status["platform"])
 
         async with session.get(f"{base}/api/qrcode") as resp:

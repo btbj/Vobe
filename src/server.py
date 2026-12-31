@@ -21,6 +21,7 @@ from . import auth, config
 from .core.audio_bridge import AudioRecorder
 from .core.discovery import DiscoveryBroadcaster
 from .core.platform.factory import create_backend
+from .core.rt_output import RealtimeAudioOutput
 
 
 class VobeServer:
@@ -33,6 +34,7 @@ class VobeServer:
             save_dir=config.BASE_DIR / cfg["audio"].get("save_path", "recordings"),
             logger=logger,
         )
+        self.rt_output = RealtimeAudioOutput(cfg["audio"], logger)
         self._ime_held = False
         self._ime_active_hotkey = ""
         self._ws_count = 0
@@ -208,9 +210,11 @@ class VobeServer:
 
         if mtype == "audio_start":
             self.audio.start()
+            self.rt_output.start()
             self.logger.info("音频开始")
         elif mtype == "audio_end":
             self.audio.stop()
+            self.rt_output.stop()
             self.logger.info("音频结束")
         elif mtype == "ime_voice_start":
             self._ime_trigger_start()
@@ -407,6 +411,7 @@ class VobeServer:
                     if msg.type == WSMsgType.BINARY:
                         session.require_auth()
                         self.audio.feed(msg.data)
+                        self.rt_output.feed(msg.data)
                     elif msg.type == WSMsgType.TEXT:
                         await self._handle_text(ws, session, msg.data)
                         if session.authenticated:
@@ -421,6 +426,7 @@ class VobeServer:
         finally:
             self._ime_release_safely()
             self.audio.stop()
+            self.rt_output.stop()
             self._clients.pop(client_key, None)
             self._ws_count -= 1
             if self._ws_count == 0:
@@ -443,6 +449,7 @@ class VobeServer:
             "audio": {
                 **self.cfg["audio"],
                 "stats": self.audio.stats(),
+                "rt_output": self.rt_output.status(),
                 "level": {
                     "peak": round(self._audio_peak, 4),
                     "at": self._audio_peak_at,

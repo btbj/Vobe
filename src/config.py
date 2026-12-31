@@ -46,6 +46,7 @@ DEFAULT_CONFIG = {
         "output_device_keyword": "CABLE Input",
         "input_device_keyword": "CABLE Output",
         "auto_switch_input": False,
+        "rt_output_enabled": True,
     },
     "mouse": {"sensitivity": 1.0, "wheel_ratio": 1.5, "inertia": True},
     "ime": {

@@ -26,6 +26,7 @@
   const wheelValue = document.getElementById('wheel-value');
   const drawerClients = document.getElementById('drawer-clients');
   const drawerMicSwitch = document.getElementById('drawer-mic-switch');
+  const drawerRtOutput = document.getElementById('drawer-rt-output');
 
   let ws = null;
   let authed = false;
@@ -121,6 +122,11 @@
     drawerClients.textContent = String(st.connected || 0);
     const sw = st.default_input || {};
     drawerMicSwitch.textContent = sw.switched ? '已切到虚拟声卡' : (sw.enabled ? '跟随连接切换' : '未启用');
+    const rt = (st.audio || {}).rt_output || {};
+    if (rt.running) drawerRtOutput.textContent = '输出中';
+    else if (rt.error) drawerRtOutput.textContent = '不可用';
+    else drawerRtOutput.textContent = rt.enabled === false ? '未启用' : '待机';
+    drawerRtOutput.title = rt.error || rt.device || '';
     applyConfigToUI();
   }
 
