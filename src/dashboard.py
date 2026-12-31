@@ -11,6 +11,7 @@ import json
 import logging
 import queue
 import ssl
+import sys
 import threading
 import time
 import tkinter as tk
@@ -22,6 +23,8 @@ import qrcode
 from aiohttp import ClientSession
 from . import config
 from . import single_instance
+from .core.platform.base import parse_combo
+from .core.platform.factory import default_wechat_hotkey
 from .server import bind_tls, create_app, server_of
 
 
@@ -72,6 +75,7 @@ class VobeDashboard:
         self._tray: Any = None
         self._tray_thread: threading.Thread | None = None
         self._quitting = False
+        self._icon_photo: Any = None
         _server = server_of(bootstrap_app)
         if _server is not None:
             _server.log_startup(f"dashboard __init__ dashboard={id(self)} app={id(bootstrap_app)} server={id(_server)}")
@@ -96,11 +100,17 @@ class VobeDashboard:
         self.root.update_idletasks()
 
     def _apply_window_icon(self) -> None:
-        """设置窗口/任务栏图标（assets/logo.ico）。"""
+        """设置窗口/任务栏图标：Windows 用 .ico，macOS/Linux 用 PNG iconphoto。"""
         try:
-            ico = config.ASSET_DIR / "logo.ico"
-            if ico.exists():
-                self.root.iconbitmap(default=str(ico))
+            if sys.platform.startswith("win"):
+                ico = config.ASSET_DIR / "logo.ico"
+                if ico.exists():
+                    self.root.iconbitmap(default=str(ico))
+                return
+            png = config.ASSET_DIR / "logo.png"
+            if png.exists():
+                self._icon_photo = tk.PhotoImage(file=str(png))
+                self.root.iconphoto(True, self._icon_photo)
         except Exception as exc:
             self.append_log(f"窗口图标加载失败: {exc}")
 
@@ -354,52 +364,52 @@ class VobeDashboard:
     TRIGGERS = [("不启用", "off"), ("微信输入法", "wechat"), ("豆包输入法", "doubao"), ("自定义", "custom")]
     MODES = [("按住说话", "hold"), ("单击切换", "toggle")]
     HOTKEY_NAMES = {
-        "ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift", "alt": "Alt", "win": "Win",
-        "enter": "Enter", "return": "Enter", "backspace": "Backspace", "tab": "Tab",
+        "ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift", "alt": "Alt", "option": "Option",
+        "win": "Win", "cmd": "Cmd", "command": "Cmd", "meta": "Cmd", "super": "Super",
+        "enter": "Enter", "return": "Enter", "backspace": "Backspace", "back": "Backspace", "tab": "Tab",
         "escape": "Esc", "esc": "Esc", "space": "Space", "delete": "Delete", "del": "Delete",
         "home": "Home", "end": "End", "left": "Left", "up": "Up", "right": "Right", "down": "Down",
         "capslock": "CapsLock",
     }
     HOTKEY_NAMED_KEYS = {
-        "ctrl", "control", "shift", "alt", "win", "enter", "return", "backspace", "back", "tab",
+        "ctrl", "control", "shift", "alt", "option", "win", "cmd", "command", "meta", "super",
+        "enter", "return", "backspace", "back", "tab",
         "escape", "esc", "space", "delete", "del", "home", "end", "left", "up", "right", "down",
         "capslock", ";", "=", ",", "-", ".", "/", "`", "[", "\\", "]", "'",
     }
     HOTKEY_NAMED_KEYS.update({f"f{i}" for i in range(1, 13)})
 
     def _valid_hotkey(self, code: str) -> bool:
-        parts = [p.strip() for p in str(code or "").split("+") if p.strip()]
-        if not parts:
+        tokens = parse_combo(code)
+        if not tokens:
             return False
-        for part in parts:
-            low = part.lower()
-            if low.startswith("right+"):
-                if low.split("+", 1)[1] not in ("ctrl", "control", "shift", "alt"):
-                    return False
+        for is_right, key in tokens:
+            if is_right and key not in (
+                "ctrl", "control", "shift", "alt", "option", "win", "cmd", "command", "meta",
+            ):
+                return False
+            if key in self.HOTKEY_NAMED_KEYS:
                 continue
-            if low in self.HOTKEY_NAMED_KEYS:
-                continue
-            if len(low) == 1 and (low.isalnum()):
+            if len(key) == 1 and key.isalnum():
                 continue
             return False
         return True
 
     def _pretty_hotkey(self, code: str) -> str:
         out = []
-        for part in [p.strip() for p in str(code or "").split("+") if p.strip()]:
-            low = part.lower()
-            if low.startswith("right+"):
-                base = low.split("+", 1)[1]
-                out.append("右" + self.HOTKEY_NAMES.get(base, base.upper()))
-                continue
-            if low in self.HOTKEY_NAMES:
-                out.append(self.HOTKEY_NAMES[low])
-            elif len(low) == 1:
-                out.append(low.upper())
-            elif low.startswith("f") and low[1:].isdigit():
-                out.append("F" + low[1:])
+        for is_right, low in parse_combo(code):
+            name = self.HOTKEY_NAMES.get(low)
+            if name is None:
+                if len(low) == 1:
+                    name = low.upper()
+                elif low.startswith("f") and low[1:].isdigit():
+                    name = "F" + low[1:]
+                else:
+                    name = low.capitalize()
+            if is_right:
+                out.append("右" + name)
             else:
-                out.append(low.capitalize())
+                out.append(name)
         return "+".join(out) if out else "未绑定"
 
     def _effective_hotkey(self, ime: dict) -> str:
@@ -408,7 +418,7 @@ class VobeDashboard:
             return ""
         hotkey = str(ime.get("voice_hotkey", "") or "").strip()
         if trigger == "wechat" and not hotkey:
-            hotkey = "ctrl+win"
+            hotkey = default_wechat_hotkey()
         return hotkey
 
     def _describe_hotkey(self, ime: dict) -> str:
@@ -468,7 +478,8 @@ class VobeDashboard:
                                 fg=COLORS["text"], insertbackground=COLORS["text"],
                                 relief="flat", font=(FONT_MONO, 11), width=22)
         hotkey_entry.pack(side="left", ipady=4)
-        tk.Label(wrap, text="写法：ctrl+win、right+alt、ctrl+shift+f；微信输入法留空默认 ctrl+win。",
+        default_hotkey = default_wechat_hotkey()
+        tk.Label(wrap, text=f"写法：ctrl+win、cmd+c（macOS）、right+alt、ctrl+shift+f；微信输入法留空默认 {default_hotkey}。",
                  bg=COLORS["base"], fg=COLORS["text_secondary"], font=(FONT_SANS, 9),
                  wraplength=380, justify="left").pack(anchor="w", pady=(0, 4))
         error_label = tk.Label(wrap, text="", bg=COLORS["base"], fg=COLORS["red"],
@@ -477,7 +488,7 @@ class VobeDashboard:
 
         def on_trigger_change(_event=None):
             if trigger_map.get(trigger_var.get()) == "wechat" and not hotkey_var.get().strip():
-                hotkey_var.set("ctrl+win")
+                hotkey_var.set(default_wechat_hotkey())
 
         trigger_box.bind("<<ComboboxSelected>>", on_trigger_change)
 
@@ -637,7 +648,9 @@ class VobeDashboard:
         url = f"{scheme}://{ip}:{port}"
         self.url_label.configure(text=url)
         self.pair_label.configure(text=str(self.status.get("pair_code", "------")))
-        self.platform_label.configure(text=str(self.status.get("platform", "unknown")))
+        self.platform_label.configure(
+            text=str(self.status.get("platform_display") or self.status.get("platform", "unknown"))
+        )
         self.nic_label.configure(text=f"当前网卡：{ip}")
         self._render_qrcode(url)
         self.root.update_idletasks()

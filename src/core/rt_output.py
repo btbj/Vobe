@@ -47,7 +47,16 @@ class RealtimeAudioOutput:
             devices = sd.query_devices()
         except Exception as exc:
             return None, f"枚举音频设备失败: {exc}"
-        priority = {"MME": 0, "Windows DirectSound": 1, "Windows WASAPI": 2}
+        priority = {
+            "MME": 0,
+            "Windows DirectSound": 1,
+            "Windows WASAPI": 2,
+            "CoreAudio": 0,
+            "ALSA": 1,
+            "PulseAudio": 2,
+            "PipeWire": 2,
+            "JACK": 3,
+        }
         best = None
         for idx, dev in enumerate(devices):
             name = str(dev.get("name", ""))

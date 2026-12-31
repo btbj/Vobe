@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Windows 用户态键鼠注入。
 
-一期使用 ctypes 调用 SendInput，不安装内核驱动。
-后续接入 macOS / Linux 时，保持本类实现 PlatformBackend 接口即可。
+使用 ctypes 调用 SendInput，不安装内核驱动；默认麦克风切换见 windows_audio.py。
+macOS / Linux 实现分别位于 macos.py、linux.py，均实现 PlatformBackend 接口。
 """
 from __future__ import annotations
 
@@ -33,7 +33,12 @@ MODIFIER_VK = {
     "control": 0x11,
     "shift": 0x10,
     "alt": 0x12,
+    "option": 0x12,
     "win": 0x5B,
+    "super": 0x5B,
+    "cmd": 0x5B,
+    "command": 0x5B,
+    "meta": 0x5B,
 }
 
 RIGHT_MODIFIER_VK = {
@@ -41,6 +46,9 @@ RIGHT_MODIFIER_VK = {
     "control": 0xA3,
     "shift": 0xA5,
     "alt": 0xA5,
+    "option": 0xA5,
+    "win": 0x5C,
+    "cmd": 0x5C,
 }
 
 VK_TABLE = {
@@ -152,6 +160,7 @@ def _parse_combo(code: str) -> list[str]:
 
 class WindowsBackend(PlatformBackend):
     platform_name = "windows"
+    display_name = "Windows"
 
     def move_relative(self, dx: int, dy: int) -> None:
         _mouse_event(MOUSEEVENTF_MOVE, dx=int(dx), dy=int(dy))

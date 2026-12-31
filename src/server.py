@@ -20,7 +20,7 @@ import qrcode
 from . import auth, config
 from .core.audio_bridge import AudioRecorder
 from .core.discovery import DiscoveryBroadcaster
-from .core.platform.factory import create_backend
+from .core.platform.factory import create_backend, default_wechat_hotkey
 from .core.rt_output import RealtimeAudioOutput
 
 
@@ -29,6 +29,12 @@ class VobeServer:
         self.cfg = cfg
         self.logger = logger
         self.backend = create_backend()
+        try:
+            self._permission_ok, self._permission_message = self.backend.permission_status()
+        except Exception as exc:
+            self._permission_ok, self._permission_message = False, f"平台权限检测失败: {exc}"
+        if not self._permission_ok:
+            logger.warning("平台注入权限未就绪（%s）: %s", self.backend.platform_name, self._permission_message)
         self.audio = AudioRecorder(
             save_enabled=bool(cfg["audio"].get("save_enabled", True)),
             save_dir=config.BASE_DIR / cfg["audio"].get("save_path", "recordings"),
@@ -353,7 +359,7 @@ class VobeServer:
             return ""
         hotkey = str(self.cfg["ime"].get("voice_hotkey", "") or "").strip()
         if trigger == "wechat" and not hotkey:
-            hotkey = "ctrl+win"
+            hotkey = default_wechat_hotkey()
         return hotkey
 
     def _ime_trigger_start(self, label: str = "") -> None:
@@ -444,6 +450,11 @@ class VobeServer:
             uptime = f"{elapsed // 3600:02d}:{(elapsed % 3600) // 60:02d}:{elapsed % 60:02d}"
         payload = {
             "platform": self.backend.platform_name,
+            "platform_display": self.backend.display_name,
+            "platform_permission": {
+                "ok": self._permission_ok,
+                "message": self._permission_message,
+            },
             "host": self.cfg["host"],
             "port": self.cfg["port"],
             "pair_code": self.cfg["pair_code"],

@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""macOS / Linux 占位后端。
+"""未实现平台的占位后端。
 
-一期不实现具体注入；后续可按 PlatformBackend 分别补齐：
-- macOS: Quartz / CGEvent 相关接口；
-- Linux: uinput 或桌面环境等价输入后端。
+支持的平台见 factory.py：
+- Windows: windows.py
+- macOS: macos.py
+- Linux: linux.py
+其他平台使用本占位实现，明确报错而不是静默失败。
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ class UnsupportedPlatformBackend(PlatformBackend):
 
     def __init__(self, platform_name: str):
         self.platform_name = platform_name
+        self.display_name = f"未支持平台（{platform_name}）"
 
     def _unsupported(self) -> None:
         raise RuntimeError(f"当前平台 {self.platform_name} 尚未实现键鼠注入")

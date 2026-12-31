@@ -10,6 +10,24 @@ import logging
 import sys
 from pathlib import Path
 
+from .core.platform.factory import default_audio_keywords
+
+_DEFAULT_INPUT_KEYWORD, _DEFAULT_OUTPUT_KEYWORD = default_audio_keywords()
+
+
+def _default_shortcuts() -> list[dict[str, str]]:
+    """按平台给出常用快捷键默认值：macOS 用 Cmd，其余平台用 Ctrl。"""
+    mod = "cmd" if sys.platform == "darwin" else "ctrl"
+    win_key = "alt+tab" if sys.platform != "darwin" else "cmd+tab"
+    return [
+        {"label": "复制", "code": f"{mod}+c"},
+        {"label": "粘贴", "code": f"{mod}+v"},
+        {"label": "回车", "code": "enter"},
+        {"label": "退格", "code": "backspace"},
+        {"label": "切换窗口", "code": win_key},
+        {"label": "Esc", "code": "escape"},
+    ]
+
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).resolve().parent
 else:
@@ -45,8 +63,8 @@ DEFAULT_CONFIG = {
         "save_enabled": True,
         "save_path": "recordings",
         "max_buffer_seconds": 0.6,
-        "output_device_keyword": "CABLE Input",
-        "input_device_keyword": "CABLE Output",
+        "output_device_keyword": _DEFAULT_OUTPUT_KEYWORD,
+        "input_device_keyword": _DEFAULT_INPUT_KEYWORD,
         "auto_switch_input": False,
         "rt_output_enabled": True,
     },
@@ -58,14 +76,7 @@ DEFAULT_CONFIG = {
     },
     "web": {
         "title": "VOBE",
-        "shortcuts": [
-            {"label": "复制", "code": "ctrl+c"},
-            {"label": "粘贴", "code": "ctrl+v"},
-            {"label": "回车", "code": "enter"},
-            {"label": "退格", "code": "backspace"},
-            {"label": "切换窗口", "code": "alt+tab"},
-            {"label": "Esc", "code": "escape"},
-        ],
+        "shortcuts": _default_shortcuts(),
     },
     "log_level": "INFO",
     "discovery": {"enabled": False, "udp_port": 28766, "interval_seconds": 3},

@@ -1,6 +1,6 @@
 # VOBE 工程
 
-电脑端 Python 本地服务 + 手机网页遥控器。一期对接 Windows，代码结构保留 macOS / Linux 后续扩展空间。二期补充二维码、按键配置、触控惯性与音频状态展示。
+电脑端 Python 本地服务 + 手机网页遥控器。一期对接 Windows，三期已补齐 macOS / Linux 平台后端（待对应系统真机验证）。二期补充二维码、按键配置、触控惯性与音频状态展示。
 
 ## 目录结构
 
@@ -10,21 +10,27 @@ vobe/
 ├── requirements.txt
 ├── src/
 │   ├── main.py              # 启动入口
-│   ├── config.py            # 配置加载与目录
+│   ├── config.py            # 配置加载与目录（默认设备关键字/快捷键按平台区分）
 │   ├── auth.py              # 配对鉴权
 │   ├── server.py            # HTTP + WebSocket 服务与指令路由
+│   ├── single_instance.py   # 单实例锁（Windows 互斥体 / POSIX flock）
 │   ├── core/
 │   │   ├── audio_bridge.py   # 音频分片接收与落盘
 │   │   └── platform/
-│   │       ├── base.py       # 跨平台抽象接口
-│   │       ├── factory.py    # 平台后端选择
-│   │       ├── windows.py     # 一期 Windows SendInput 实现
+│   │       ├── base.py       # 跨平台抽象接口与组合键解析
+│   │       ├── factory.py    # 平台后端选择与平台默认值
+│   │       ├── windows.py     # Windows SendInput 实现
+│   │       ├── windows_audio.py # Windows 默认麦克风切换（COM）
+│   │       ├── macos.py       # macOS Quartz CGEvent + SwitchAudioSource
+│   │       ├── linux.py       # Linux X11 XTest + pactl
 │   │       └── unsupported.py # 未实现平台占位
 │   └── routes/
 ├── static/
 │   ├── index.html
 │   ├── style.css
 │   └── app.js
+├── tests/
+│   └── test_platform.py     # 跨平台平台层单元测试（mock CLI，不依赖真实 mac/Linux）
 ├── recordings/              # 上传音频保存目录
 └── logs/
 ```
@@ -65,7 +71,41 @@ python -m src.main
 - 二维码图片接口、快捷按键配置下发、音频上传帧数/字节统计。
 - 触控板与滚轮抬起惯性衰减、前后端配置读取。
 - 二期优化：手机端灵敏度/滚轮灵敏度滑块（运行期写回 config.json）、录音电平条与峰值诊断、默认麦克风自动切换/恢复（Windows COM，可配置 `audio.auto_switch_input`）、虚拟声卡实时输出（PyAV 解码 WebM/Opus → sounddevice 写入 CABLE Input，`audio.rt_output_enabled` 控制）、电脑看板语音输入法热键点击热修改（触发类型/交互模式/组合键）、手机端按热键模式发送对应标签并支持按住/单击两种交互、可选 UDP 局域网发现（`discovery.enabled`）、连接设备列表与默认输入状态展示。
-- 平台抽象层隔离 Windows 专有调用；macOS / Linux 后续补齐。
+- 平台抽象层隔离各系统专有调用，已提供 Windows（SendInput + COM）、macOS（Quartz CGEvent + SwitchAudioSource）、Linux（X11 XTest + pactl）三个后端。
+
+## macOS / Linux 运行说明
+
+通用启动（两平台一致，先安装依赖）：
+
+```bash
+cd vobe
+python3 -m pip install -r requirements.txt
+python3 -m src.dashboard
+```
+
+### macOS
+
+1. 授予辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，勾选运行 VOBE 的终端（Terminal / iTerm）或打包后的应用，然后重启程序。`/api/status` 的 `platform_permission` 会显示是否已授权。
+2. 虚拟声卡：安装 [BlackHole](https://existential.audio/blackhole/)（2ch 即可），默认输出/输入设备关键字为 `BlackHole 2ch`；手机音频经 `core/rt_output.py` 写入 BlackHole，系统默认输入设为 BlackHole 即可被输入法采集。
+3. 默认麦克风自动切换：安装 `SwitchAudioSource`（`brew install switchaudio-osx`），配置 `audio.auto_switch_input=true` 后，配对成功会切到关键字匹配的输入设备，断开/退出时恢复原输入；缺少该命令时只在状态里提示，不影响录音落盘。
+4. 窗口图标使用 `assets/logo.png`（Tk `iconphoto`）。
+
+### Linux
+
+1. 会话：当前后端使用 X11 XTest，适用于 X11 会话及 XWayland 下的 X11 应用；原生 Wayland 会话无通用注入 API，程序会明确提示改用 X11 会话（例如 Ubuntu 登录界面选择 “Ubuntu on Xorg”），不会假装成功。
+2. 依赖：`libX11` 与 `libXtst`（Debian/Ubuntu：`sudo apt install libx11-6 libxtst6`）。
+3. 虚拟麦克风（PulseAudio / PipeWire-pulse）：创建一个名为 `vobe_sink` 的虚拟输出，其 monitor 源作为默认麦克风：
+
+   ```bash
+   pactl load-module module-null-sink sink_name=vobe_sink sink_properties=device.description=VOBE-Mic
+   pactl set-default-source vobe_sink.monitor
+   ```
+
+   默认关键字 `output_device_keyword` / `input_device_keyword` 均为 `vobe_sink`，可按实际设备名修改。
+4. 默认麦克风切换使用 `pactl`（`get-default-source` / `set-default-source` / `list sources`），配对成功切换、断开/退出恢复。
+5. 热键：默认快捷键使用 `ctrl+c` 等，微信输入法热键默认 `ctrl+win`（映射为 Super）。
+
+> 说明：以上 macOS / Linux 后端目前通过单元测试与 mock 验证了键表、组合键解析、快捷键校验与默认麦克风切换流程，尚未在对应系统真机实测。
 
 ## 打包为 Windows exe
 
@@ -84,10 +124,11 @@ py -m PyInstaller VOBE.spec --noconfirm --clean
 
 也可双击 `build_exe.bat`。产物位于 `dist/VOBE.exe`；分发时保留 exe 同级目录，程序会在 exe 所在目录生成 `logs/` 与 `recordings/`。
 
-## 自检
+## 自检与单元测试
 
 ```powershell
 python selftest.py
+python -m unittest tests.test_platform -v
 ```
 
-自检脚本会启动本地服务模拟客户端，验证鉴权、状态接口和音频二进制帧接收。
+自检脚本会启动本地服务模拟客户端，验证鉴权、状态接口和音频二进制帧接收；`tests/test_platform.py` 覆盖平台工厂选择、组合键解析、macOS / Linux 键表、`pactl` 解析、默认麦克风切换 mock 与看板热键校验。

@@ -187,7 +187,7 @@
       const res = await fetch('/api/status');
       status = await res.json();
       serverAddr.textContent = location.host;
-      platformEl.textContent = status.platform || 'unknown';
+      platformEl.textContent = status.platform_display || status.platform || 'unknown';
       if (document.activeElement !== pairInput) pairInput.value = status.pair_code || '';
       document.title = status.title || 'VOBE';
       renderShortcuts();
