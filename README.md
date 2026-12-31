@@ -33,7 +33,19 @@ vobe/
 
 ### 快捷启动（Windows）
 
-双击 `启动VOBE.bat`：脚本会检查 Python 与依赖，自动打开本机网页并启动服务。
+双击 `启动VOBE.bat`：脚本会检查 Python 版本、依赖是否可用，必要时安装依赖，自动打开本机网页并启动服务。
+
+如果依赖安装异常，可在 `C:\Dev\Vobe\vobe` 目录打开 PowerShell，先运行：
+
+```powershell
+python install_deps.py
+```
+
+再运行：
+
+```powershell
+python -m src.main
+```
 
 ### 命令行启动
 
