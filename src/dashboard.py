@@ -235,9 +235,14 @@ class VobeDashboard:
     def _server_thread(self) -> None:
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
-        app = create_app(self.cfg, self.logger)
-        self._loop.run_until_complete(self._start_app(app))
-        self._loop.run_until_complete(self._collect_status_loop())
+        try:
+            app = create_app(self.cfg, self.logger)
+            self._loop.run_until_complete(self._start_app(app))
+            self.append_log(f"本地服务已就绪：http://127.0.0.1:{self.cfg['port']}")
+            self._loop.run_until_complete(self._collect_status_loop())
+        except Exception as exc:
+            self.append_log(f"服务线程异常: {exc}")
+            self.logger.exception("服务线程异常")
 
     async def _start_app(self, app: Any) -> None:
         from aiohttp import web
@@ -249,6 +254,7 @@ class VobeDashboard:
 
     async def _collect_status_loop(self) -> None:
         url = f"http://127.0.0.1:{self.cfg['port']}/api/status"
+        self.append_log(f"开始采集状态：{url}")
         while not self._stop_event.is_set():
             try:
                 with urllib.request.urlopen(url, timeout=1) as resp:
@@ -256,6 +262,7 @@ class VobeDashboard:
                 if not self._status_queue.full():
                     self._status_queue.put_nowait(data)
             except Exception as exc:
+                self.append_log(f"状态采集失败: {exc}")
                 self.logger.warning("状态采集失败: %s", exc)
             await asyncio.sleep(1.2)
 
@@ -346,7 +353,12 @@ class VobeDashboard:
         self.start_server()
         self.append_log("VOBE 服务与看板已启动，等待手机扫码连接。")
         self.root.after(800, self.poll_status)
+        self.root.after(800, self._debug_queue)
         self.root.mainloop()
+
+    def _debug_queue(self) -> None:
+        self.append_log(f"状态队列长度={self._status_queue.qsize()} 状态键={list(self.status.keys())[:3]}")
+        self.root.after(1500, self._debug_queue)
 
 
 def run_dashboard() -> None:
