@@ -129,7 +129,7 @@ class VobeDashboard:
         left = Card(body, "扫码连接入口", padx=16, pady=16)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
 
-        self.qr_canvas = tk.Label(left.body, bg="#FFFFFF", width=150, height=150)
+        self.qr_canvas = tk.Label(left.body, bg="#FFFFFF", width=200, height=200)
         self.qr_canvas.pack(pady=(0, 14))
 
         url_row = tk.Frame(left.body, bg=COLORS["base"], highlightbackground=COLORS["border"],
@@ -273,6 +273,7 @@ class VobeDashboard:
         self.pair_label.configure(text=str(self.status.get("pair_code", "------")))
         self.platform_label.configure(text=str(self.status.get("platform", "unknown")))
         self.nic_label.configure(text=f"当前网卡：{ip}")
+        self._render_qrcode(url)
 
         connected = int(self.status.get("connected", 0)) > 0
         if connected:
@@ -299,15 +300,16 @@ class VobeDashboard:
         self.save_label.configure(text="已开启" if self.status.get("audio", {}).get("save_enabled") else "已关闭")
         self.device_label.configure(text="关闭")
 
-        self._render_qrcode(url)
-
     def _render_qrcode(self, url: str) -> None:
-        qr = qrcode.QRCode(border=2, box_size=5)
-        qr.add_data(url)
-        qr.make(fit=True)
-        img = qr.make_image(fill_color="#111827", back_color="#FFFFFF").convert("RGB")
-        self._qr_image = ImageTk.PhotoImage(img.resize((140, 140)))
-        self.qr_canvas.configure(image=self._qr_image, width=150, height=150)
+        try:
+            qr = qrcode.QRCode(border=2, box_size=8)
+            qr.add_data(url)
+            qr.make(fit=True)
+            img = qr.make_image(fill_color="#111827", back_color="#FFFFFF").convert("RGB")
+            self._qr_image = ImageTk.PhotoImage(img.resize((200, 200)))
+            self.qr_canvas.configure(image=self._qr_image, width=200, height=200)
+        except Exception as exc:
+            self.append_log(f"二维码生成失败: {exc}")
 
     def copy_url(self) -> None:
         self.root.clipboard_clear()
