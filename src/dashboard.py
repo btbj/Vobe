@@ -21,7 +21,7 @@ from typing import Any
 import qrcode
 from aiohttp import ClientSession
 from . import config
-from .server import create_app
+from .server import bind_tls, create_app, server_of
 
 
 COLORS = {
@@ -61,9 +61,13 @@ class Card(tk.Frame):
 class VobeDashboard:
     """Tkinter 桌面看板，异步线程内运行 aiohttp 服务。"""
 
-    def __init__(self, cfg: dict, logger: logging.Logger) -> None:
+    def __init__(self, cfg: dict, logger: logging.Logger, bootstrap_app: Any = None) -> None:
         self.cfg = cfg
         self.logger = logger
+        self._bootstrap_app = bootstrap_app
+        _server = server_of(bootstrap_app)
+        if _server is not None:
+            _server.log_startup(f"dashboard __init__ dashboard={id(self)} app={id(bootstrap_app)} server={id(_server)}")
         self.root = tk.Tk()
         self.root.title("VOBE 状态看板")
         self.root.configure(bg=COLORS["canvas"])
@@ -226,51 +230,99 @@ class VobeDashboard:
         self.log_text.configure(state="disabled")
 
     def start_server(self) -> None:
-        threading.Thread(target=self._server_thread, daemon=True).start()
+        self.append_log(f"start_server 调用: id={id(self)} loop={self._loop}")
+        self._server_thread = threading.Thread(target=self._server_thread, daemon=True, name="vobe-server")
+        self._server_thread.start()
+        self.append_log(f"服务线程已启动: {self._server_thread.is_alive()}")
 
     def _server_thread(self) -> None:
-        self._loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self._loop)
+        import traceback
+
+        self.append_log("_server_thread 进入")
         try:
-            app = create_app(self.cfg, self.logger)
+            self._loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(self._loop)
+            app = self._bootstrap_app if self._bootstrap_app is not None else create_app(self.cfg, self.logger)
+            server = server_of(app)
+            if server is not None:
+                server.log_startup(f"_server_thread dashboard={id(self)} app={id(app)} server={id(server)}")
+            self.append_log(f"_server_thread create_app 完成: server={server is not None}")
+            if server is not None:
+                self.append_log(f"服务对象: {id(server)} 证书目录: {config.CERT_DIR}")
+                self.append_log(f"启动前证书存在: {config.cert_paths()[0].exists()}")
+                pre = server.ensure_cert_pair()
+                self.append_log(f"启动前证书调用结果: {pre[0] if pre else None}")
+                self.append_log(f"证书调试: {server._cert_debug}")
+            server_ref = server_of(app)
+            if server_ref is not None:
+                server_ref.log_startup("进入 _server_thread，准备 _start_app")
             self._loop.run_until_complete(self._start_app(app))
-            self.append_log(f"本地服务已就绪：http://127.0.0.1:{self.cfg['port']}")
             self._loop.run_until_complete(self._collect_status_loop())
         except Exception as exc:
+            detail = traceback.format_exc()
+            server = server_of(app) if 'app' in locals() else None
+            if server is not None:
+                server.set_startup_error(detail)
             self.append_log(f"服务线程异常: {exc}")
             self.logger.exception("服务线程异常")
 
     async def _start_app(self, app: Any) -> None:
         from aiohttp import web
 
+        server = server_of(app)
+        if server is not None:
+            server.log_startup(f"_start_app dashboard={id(self)} app={id(app)} server={id(server)}")
+            server.log_startup("_start_app 进入")
         self._runner = web.AppRunner(app)
         await self._runner.setup()
-        ssl_ctx = None
-        server = getattr(app, "_vobe_server", None)
         if server is not None:
-            cert = server._ensure_cert()
-            if cert is not None:
-                ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-                ssl_ctx.load_cert_chain(cert[0], cert[1])
+            server.expose_runtime(self._runner, None)
+            server.log_startup("runner.setup 完成")
+        ssl_ctx = None
+        if server is not None:
+            ssl_ctx = bind_tls(server)
+            self.append_log(f"证书路径: {config.cert_paths()[0]}")
+            if ssl_ctx is not None:
+                self.append_log(f"证书已生成: {config.cert_paths()[0]}")
+                self.append_log(f"TLS context 已绑定: {config.cert_paths()[0]}")
+            else:
+                server.log_startup("证书为空，回退 HTTP")
+                self.append_log(f"证书未生成: {server._cert_error or '未知原因'}")
+        scheme = "https" if ssl_ctx is not None else "http"
+        if server is not None:
+            server.log_startup(f"TCPSite 启动 scheme={scheme}")
         self._site = web.TCPSite(
             self._runner, self.cfg["host"], self.cfg["port"], ssl_context=ssl_ctx
         )
         await self._site.start()
+        if server is not None:
+            server.expose_runtime(self._runner, self._site)
+            server.log_startup("TCPSite 已启动")
+        self.append_log(f"本地服务已就绪：{scheme}://127.0.0.1:{self.cfg['port']}")
 
     async def _collect_status_loop(self) -> None:
-        scheme = "http"
-        url = f"{scheme}://127.0.0.1:{self.cfg['port']}/api/status"
-        self.append_log(f"开始采集状态：{url}")
+        last_error: Exception | None = None
         async with ClientSession() as session:
             while not self._stop_event.is_set():
-                try:
-                    async with session.get(url, timeout=3, ssl=False) as resp:
-                        data = await resp.json()
+                data: dict[str, Any] = {}
+                last_error = None
+                for scheme in ("http", "https"):
+                    url = f"{scheme}://127.0.0.1:{self.cfg['port']}/api/status"
+                    try:
+                        async with session.get(url, timeout=3, ssl=False) as resp:
+                            data = await resp.json()
+                        break
+                    except Exception as exc:
+                        last_error = exc
+                if data:
                     if not self._status_queue.full():
                         self._status_queue.put_nowait(data)
-                except Exception as exc:
-                    self.append_log(f"状态采集失败: {exc}")
-                    self.logger.warning("状态采集失败: %s", exc)
+                    cert_error = data.get("cert_error")
+                    if cert_error:
+                        self.append_log(f"证书生成失败: {cert_error}")
+                elif last_error is not None:
+                    self.append_log(f"状态采集失败: {last_error}")
+                    self.logger.warning("状态采集失败: %s", last_error)
                 await asyncio.sleep(1.2)
 
     def poll_status(self) -> None:
@@ -313,6 +365,9 @@ class VobeDashboard:
             self.audio_value.configure(text="● 待机", fg=COLORS["text_disabled"])
         self.audio_sub.configure(text=f"WebM/Opus · {frames} 分片")
 
+        cert_error = self.status.get("cert_error")
+        if cert_error:
+            self.append_log(f"证书生成失败: {cert_error}")
         self.last_value.configure(text=str(self.status.get("last_instruction", "—")))
         self.last_sub.configure(text=self.status.get("last_instruction_time") or "暂无记录")
 
@@ -366,6 +421,7 @@ class VobeDashboard:
         self.root.destroy()
 
     def run(self) -> None:
+        self.append_log("run 进入，准备启动服务线程")
         self.start_server()
         self.append_log("VOBE 服务与看板已启动，等待手机扫码连接。")
         self.root.after(800, self.poll_status)
@@ -378,6 +434,8 @@ class VobeDashboard:
 
 
 def run_dashboard() -> None:
+    import traceback
+
     config.ensure_dirs()
     cfg = config.load_config()
     logger = logging.getLogger("vobe")
@@ -386,7 +444,21 @@ def run_dashboard() -> None:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
         logger.addHandler(handler)
-    VobeDashboard(cfg, logger).run()
+    # 冻结进程内先在主线程完成服务对象构造（含证书兜底），再交给 Tk 看板与服务线程。
+    from .server import create_app
+    _bootstrap_app = create_app(cfg, logger)
+    _server = server_of(_bootstrap_app)
+    try:
+        if _server is not None:
+            _server.log_startup(f"run_dashboard app={id(_bootstrap_app)} server={id(_server)}")
+            _server.mark_entry("dashboard.run_dashboard 看板入口")
+        VobeDashboard(cfg, logger, _bootstrap_app).run()
+    except Exception as exc:
+        detail = traceback.format_exc()
+        if _server is not None:
+            _server.set_startup_error(detail)
+        logger.exception("看板启动失败: %s", exc)
+        raise
 
 
 if __name__ == "__main__":

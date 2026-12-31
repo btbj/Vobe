@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -30,8 +31,11 @@ DEFAULT_CONFIG = {
     "host": "0.0.0.0",
     "port": 8080,
     "pair_code": "000000",
-    "web": {"title": "VOBE"},
-    "security": {"https_enabled": True, "cert_host": "vobe.local"},
+    "security": {
+        "https_enabled": True,
+        "cert_host": "vobe.local",
+        "allowed_origins": [],
+    },
     "audio": {
         "format": "webm_opus",
         "sample_rate": 16000,
@@ -60,7 +64,6 @@ DEFAULT_CONFIG = {
             {"label": "Esc", "code": "escape"},
         ],
     },
-    "security": {"allowed_origins": []},
     "log_level": "INFO",
 }
 
@@ -81,7 +84,12 @@ def load_config() -> dict:
         return json.loads(json.dumps(DEFAULT_CONFIG, ensure_ascii=False))
     with CONFIG_PATH.open("r", encoding="utf-8") as f:
         user_cfg = json.load(f)
-    return _merge(DEFAULT_CONFIG, user_cfg)
+    merged = _merge(DEFAULT_CONFIG, user_cfg)
+    # 旧版本地配置可能只保留 security.allowed_origins，导致 HTTPS 开关被清空。
+    security = merged.setdefault("security", {})
+    security.setdefault("https_enabled", True)
+    security.setdefault("cert_host", "vobe.local")
+    return merged
 
 
 def save_config(cfg: dict) -> None:
@@ -93,3 +101,12 @@ def ensure_dirs() -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     RECORDING_DIR.mkdir(parents=True, exist_ok=True)
     CERT_DIR.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger("vobe")
+    logger.info("运行目录: %s", BASE_DIR)
+    logger.info("证书目录: %s", CERT_DIR)
+    logger.info("证书目录可写: %s", CERT_DIR.exists())
+    return CERT_DIR
+
+
+def cert_paths() -> tuple[Path, Path]:
+    return CERT_DIR / "vobe.crt", CERT_DIR / "vobe.key"

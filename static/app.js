@@ -79,13 +79,13 @@
     if (!window.isSecureContext) {
       micPermission.textContent = '非安全上下文';
       micBtn.classList.add('error');
-      micLabel.textContent = '请使用 HTTPS 地址打开';
+      micLabel.textContent = '请用系统浏览器打开 HTTPS 地址';
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       micPermission.textContent = '不支持';
       micBtn.classList.add('error');
-      micLabel.textContent = '浏览器不支持录音';
+      micLabel.textContent = '当前浏览器不支持录音';
       return;
     }
     micPermission.textContent = '可用';
@@ -149,7 +149,10 @@
       }
     };
 
-    ws.onerror = () => ws.close();
+    ws.onerror = (err) => {
+      audioInfo.textContent = '连接异常：' + (err && err.message ? err.message : 'TLS 或 WS 握手失败');
+      ws.close();
+    };
   }
 
   function scheduleReconnect() {

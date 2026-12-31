@@ -39,9 +39,8 @@ if errorlevel 1 (
 )
 
 echo [VOBE] 正在启动服务...
-echo [VOBE] 本机页面: http://127.0.0.1:8080/
-start "" "http://127.0.0.1:8080/"
-%PYTHON_CMD% -m src.main
+echo [VOBE] HTTPS 地址: https://127.0.0.1:8080/
+%PYTHON_CMD% -m src.dashboard
 
 if errorlevel 1 (
   echo.
