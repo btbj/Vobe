@@ -1,0 +1,133 @@
+:root {
+  --bg: #e0e5ec;
+  --card: #e0e5ec;
+  --text: #333333;
+  --muted: #6b7280;
+  --primary: #6d5dfc;
+  --success: #4ecdc4;
+  --danger: #ff6b6b;
+  --shadow-dark: #b8bcc2;
+  --shadow-light: #ffffff;
+  --inset: #d6dbe4;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+}
+
+.app {
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 16px;
+  display: grid;
+  gap: 16px;
+}
+
+.panel, .status-card {
+  background: var(--card);
+  border-radius: 22px;
+  padding: 18px;
+  box-shadow: 8px 8px 18px var(--shadow-dark), -8px -8px 18px var(--shadow-light);
+}
+
+.status-row, .meta-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.status-row + .meta-row { margin-top: 10px; }
+
+.dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.dot.online { background: var(--success); }
+.dot.offline { background: var(--danger); }
+.dot.waiting { background: #ffe66d; }
+
+.status-text { font-weight: 700; }
+.muted { color: var(--muted); font-size: 13px; }
+
+.panel-title {
+  font-size: 14px;
+  color: var(--muted);
+  margin-bottom: 14px;
+}
+
+.key-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.key-btn, .mic-btn {
+  border: none;
+  border-radius: 18px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 5px 5px 12px var(--shadow-dark), -5px -5px 12px var(--shadow-light);
+  padding: 15px 10px;
+  font-size: 15px;
+}
+
+.key-btn:active {
+  box-shadow: inset 5px 5px 10px var(--shadow-dark), inset -5px -5px 10px var(--shadow-light);
+}
+
+.touch-panel { display: flex; gap: 12px; }
+.touchpad {
+  flex: 1;
+  min-height: 190px;
+  border-radius: 18px;
+  background: var(--inset);
+  box-shadow: inset 5px 5px 10px var(--shadow-dark), inset -5px -5px 10px var(--shadow-light);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  text-align: center;
+  padding: 12px;
+}
+
+.wheelbar {
+  width: 34px;
+  border-radius: 18px;
+  background: var(--inset);
+  box-shadow: inset 5px 5px 10px var(--shadow-dark), inset -5px -5px 10px var(--shadow-light);
+  position: relative;
+  overflow: hidden;
+}
+
+.wheel-thumb {
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  height: 54px;
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: 3px 3px 8px var(--shadow-dark), -3px -3px 8px var(--shadow-light);
+  top: 20px;
+}
+
+.audio-panel { text-align: center; }
+.mic-btn {
+  width: 100%;
+  background: var(--primary);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  padding: 18px;
+}
+.mic-btn:disabled { opacity: .45; }
+.mic-btn.recording { background: var(--danger); }
+#audio-info { margin-top: 10px; }

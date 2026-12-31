@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+env/
+
+# 运行产物
+logs/
+recordings/
+*.webm
+*.mp4
+*.wav
+
+# 打包产物
+build/
+dist/
+*.spec
+*.exe
+
+# IDE / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地配置敏感信息
+.env
+.env.*
+config.local.json

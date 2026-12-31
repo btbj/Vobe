@@ -1,0 +1,76 @@
+# -*- coding: utf-8 -*-
+"""配置加载与保存。
+
+配置文件位于工程根目录 config.json；打包后以可执行文件所在目录为根。
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    # config.py 位于 vobe/src/config.py，工程根目录为上两级。
+    BASE_DIR = Path(__file__).resolve().parents[1]
+
+CONFIG_PATH = BASE_DIR / "config.json"
+LOG_DIR = BASE_DIR / "logs"
+RECORDING_DIR = BASE_DIR / "recordings"
+STATIC_DIR = BASE_DIR / "static"
+
+DEFAULT_CONFIG = {
+    "host": "0.0.0.0",
+    "port": 8080,
+    "pair_code": "000000",
+    "web": {"title": "VOBE"},
+    "audio": {
+        "format": "webm_opus",
+        "sample_rate": 16000,
+        "channels": 1,
+        "save_enabled": True,
+        "save_path": "recordings",
+        "max_buffer_seconds": 0.6,
+        "output_device_keyword": "CABLE Input",
+        "input_device_keyword": "CABLE Output",
+        "auto_switch_input": False,
+    },
+    "mouse": {"sensitivity": 1.0},
+    "ime": {
+        "voice_trigger": "off",
+        "voice_mode": "hold",
+        "voice_hotkey": "",
+    },
+    "security": {"allowed_origins": []},
+    "log_level": "INFO",
+}
+
+
+def _merge(base: dict, override: dict) -> dict:
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def load_config() -> dict:
+    if not CONFIG_PATH.exists():
+        save_config(DEFAULT_CONFIG)
+        return json.loads(json.dumps(DEFAULT_CONFIG, ensure_ascii=False))
+    with CONFIG_PATH.open("r", encoding="utf-8") as f:
+        user_cfg = json.load(f)
+    return _merge(DEFAULT_CONFIG, user_cfg)
+
+
+def save_config(cfg: dict) -> None:
+    with CONFIG_PATH.open("w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+
+def ensure_dirs() -> None:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    RECORDING_DIR.mkdir(parents=True, exist_ok=True)

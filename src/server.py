@@ -1,0 +1,187 @@
+# -*- coding: utf-8 -*-
+"""aiohttp HTTP 与 WebSocket 服务。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+from aiohttp import web, WSMsgType
+
+from . import auth, config
+from .core.audio_bridge import AudioRecorder
+from .core.platform.factory import create_backend
+
+
+class VobeServer:
+    def __init__(self, cfg: dict, logger: logging.Logger):
+        self.cfg = cfg
+        self.logger = logger
+        self.backend = create_backend()
+        self.audio = AudioRecorder(
+            save_enabled=bool(cfg["audio"].get("save_enabled", True)),
+            save_dir=config.BASE_DIR / cfg["audio"].get("save_path", "recordings"),
+            logger=logger,
+        )
+        self._ime_held = False
+        self._ime_active_hotkey = ""
+        self._ws_count = 0
+
+    async def _send(self, ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
+        await ws.send_str(json.dumps(payload, ensure_ascii=False))
+
+    async def _handle_text(self, ws: web.WebSocketResponse, session: auth.AuthSession, text: str) -> None:
+        try:
+            msg = json.loads(text)
+        except json.JSONDecodeError:
+            await self._send(ws, {"type": "error", "message": "无效的 JSON"})
+            return
+
+        mtype = msg.get("type")
+
+        if mtype == "auth":
+            ok = session.authenticate(msg.get("code", ""))
+            await self._send(ws, {"type": "auth_result", "ok": ok, "token": session.token if ok else ""})
+            self.logger.info("配对%s", "成功" if ok else "失败")
+            return
+
+        session.require_auth()
+
+        if mtype == "audio_start":
+            self.audio.start()
+            self.logger.info("音频开始")
+        elif mtype == "audio_end":
+            self.audio.stop()
+            self.logger.info("音频结束")
+        elif mtype == "ime_voice_start":
+            self._ime_trigger_start()
+        elif mtype == "ime_voice_end":
+            self._ime_trigger_end()
+        elif mtype == "key":
+            self.backend.press_combo(msg.get("code", ""))
+            self.logger.info("按键 %s", msg.get("code"))
+        elif mtype == "mouse_move":
+            sens = float(self.cfg.get("mouse", {}).get("sensitivity", 1.0))
+            dx = round(msg.get("dx", 0) * sens)
+            dy = round(msg.get("dy", 0) * sens)
+            self.backend.move_relative(dx, dy)
+        elif mtype == "click":
+            self.backend.click(msg.get("button", "left"), bool(msg.get("double", False)))
+            self.logger.info("鼠标点击 %s", msg.get("button", "left"))
+        elif mtype == "wheel":
+            self.backend.wheel(msg.get("delta", 120))
+            self.logger.info("滚轮 %s", msg.get("delta", 120))
+        elif mtype == "debug":
+            self.logger.info("前端诊断: bytes=%s peak=%s", msg.get("bytes"), msg.get("peak"))
+        else:
+            await self._send(ws, {"type": "error", "message": f"未知指令: {mtype}"})
+
+    def _ime_hotkey(self) -> str:
+        trigger = str(self.cfg["ime"].get("voice_trigger", "off")).lower()
+        if trigger in ("off", "none"):
+            return ""
+        hotkey = str(self.cfg["ime"].get("voice_hotkey", "") or "").strip()
+        if trigger == "wechat" and not hotkey:
+            hotkey = "ctrl+win"
+        return hotkey
+
+    def _ime_trigger_start(self) -> None:
+        hotkey = self._ime_hotkey()
+        if not hotkey:
+            self.logger.info("输入法语音热键未启用或热键为空")
+            return
+        mode = str(self.cfg["ime"].get("voice_mode", "hold")).lower()
+        self._ime_active_hotkey = hotkey
+        try:
+            if mode == "toggle":
+                self.backend.press_combo(hotkey)
+                self._ime_held = False
+                self.logger.info("语音热键（单击切换）: %s", hotkey)
+            else:
+                self.backend.hold_combo(hotkey)
+                self._ime_held = True
+                self.logger.info("语音热键（按住）: 按下 %s", hotkey)
+        except Exception as exc:
+            self._ime_held = False
+            self.logger.exception("语音热键触发失败: %s", exc)
+
+    def _ime_trigger_end(self) -> None:
+        if not self._ime_held:
+            return
+        try:
+            self.backend.release_combo(self._ime_active_hotkey)
+            self.logger.info("语音热键（按住）: 松开 %s", self._ime_active_hotkey)
+        except Exception as exc:
+            self.logger.exception("语音热键结束失败: %s", exc)
+        finally:
+            self._ime_held = False
+
+    def _ime_release_safely(self) -> None:
+        if self._ime_held:
+            try:
+                self.backend.release_combo(self._ime_active_hotkey)
+            except Exception:
+                self.logger.exception("兜底释放语音热键失败")
+            self._ime_held = False
+
+    async def ws_handler(self, request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        session = auth.AuthSession(self.cfg["pair_code"])
+        self._ws_count += 1
+        peer = request.remote
+        self.logger.info("设备连接: %s，当前连接数 %d", peer, self._ws_count)
+        try:
+            async for msg in ws:
+                try:
+                    if msg.type == WSMsgType.BINARY:
+                        session.require_auth()
+                        self.audio.feed(msg.data)
+                    elif msg.type == WSMsgType.TEXT:
+                        await self._handle_text(ws, session, msg.data)
+                    elif msg.type == WSMsgType.ERROR:
+                        self.logger.warning("WebSocket 错误: %s", ws.exception())
+                except PermissionError as exc:
+                    await self._send(ws, {"type": "error", "message": str(exc)})
+                except Exception as exc:
+                    self.logger.exception("消息处理异常: %s", exc)
+                    await self._send(ws, {"type": "error", "message": "内部错误"})
+        finally:
+            self._ime_release_safely()
+            self.audio.stop()
+            self._ws_count -= 1
+            self.logger.info("设备断开: %s，当前连接数 %d", peer, self._ws_count)
+        return ws
+
+    async def status_handler(self, request: web.Request) -> web.Response:
+        payload = {
+            "platform": self.backend.platform_name,
+            "host": self.cfg["host"],
+            "port": self.cfg["port"],
+            "pair_code": self.cfg["pair_code"],
+            "title": self.cfg["web"].get("title", "VOBE"),
+            "audio": {
+                "format": self.cfg["audio"].get("format"),
+                "save_enabled": self.cfg["audio"].get("save_enabled"),
+            },
+            "mouse_sensitivity": self.cfg["mouse"].get("sensitivity", 1.0),
+            "connected": self._ws_count,
+        }
+        return web.json_response(payload)
+
+    def build_app(self) -> web.Application:
+        app = web.Application()
+        app.router.add_get("/", self.index_handler)
+        app.router.add_get("/ws", self.ws_handler)
+        app.router.add_get("/api/status", self.status_handler)
+        app.router.add_static("/static", path=config.STATIC_DIR, name="static")
+        return app
+
+    async def index_handler(self, request: web.Request) -> web.Response:
+        index_path = config.STATIC_DIR / "index.html"
+        return web.FileResponse(index_path)
+
+
+def create_app(cfg: dict, logger: logging.Logger) -> web.Application:
+    return VobeServer(cfg, logger).build_app()

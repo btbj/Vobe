@@ -1,0 +1,64 @@
+# -*- coding: utf-8 -*-
+"""本地闭环自检：鉴权、状态接口、指令与音频分片。"""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from aiohttp import ClientSession, WSMsgType
+
+from src import config
+from src.server import create_app
+
+
+async def main() -> None:
+    config.ensure_dirs()
+    cfg = config.load_config()
+    import logging
+
+    logger = logging.getLogger("vobe-selftest")
+    logger.addHandler(logging.StreamHandler())
+    app = create_app(cfg, logger)
+
+    runner = __import__("aiohttp").web.AppRunner(app)
+    await runner.setup()
+    site = __import__("aiohttp").web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    base = f"http://127.0.0.1:{port}"
+
+    async with ClientSession() as session:
+        async with session.get(f"{base}/api/status") as resp:
+            status = await resp.json()
+            assert status["pair_code"] == cfg["pair_code"]
+            print("OK 状态接口:", status["platform"])
+
+        async with session.ws_connect(f"{base}/ws") as ws:
+            await ws.send_str(json.dumps({"type": "auth", "code": "wrong"}))
+            msg = json.loads((await ws.receive()).data)
+            assert msg["type"] == "auth_result" and not msg["ok"]
+            print("OK 错误配对码被拒绝")
+
+            await ws.send_str(json.dumps({"type": "auth", "code": cfg["pair_code"]}))
+            msg = json.loads((await ws.receive()).data)
+            assert msg["ok"]
+            print("OK 正确配对码通过")
+
+            await ws.send_str(json.dumps({"type": "audio_start"}))
+            await ws.send_str(json.dumps({"type": "wheel", "delta": 30}))
+            await ws.send_str(json.dumps({"type": "key", "code": "escape"}))
+            await ws.send_bytes(b"fake-webm-chunk")
+            await ws.send_str(json.dumps({"type": "audio_end"}))
+            await asyncio.sleep(0.2)
+
+    await runner.cleanup()
+    recordings = Path(config.BASE_DIR) / cfg["audio"]["save_path"]
+    files = list(recordings.glob("*.webm"))
+    assert files, "未生成音频落盘文件"
+    print("OK 音频分片已落盘:", files[-1].name)
+    print("自检通过")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
