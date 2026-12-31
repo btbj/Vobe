@@ -26,6 +26,7 @@ def main() -> int:
 
     try:
         import aiohttp, qrcode, PIL  # noqa: F401
+        import tkinter  # noqa: F401
     except ImportError as exc:
         print(f"依赖导入校验失败: {exc}")
         return 1

@@ -66,6 +66,23 @@ python -m src.main
 - 触控板与滚轮抬起惯性衰减、前后端配置读取。
 - 平台抽象层隔离 Windows 专有调用；macOS / Linux 后续补齐。
 
+## 打包为 Windows exe
+
+### 前置条件
+
+必须使用标准安装的 Python 3.10+（安装时勾选 tcl/tk，且 `python -c "import tkinter; tkinter.Tk()"` 可正常弹窗）。当前豆包沙箱内置 Python 缺少 Tcl/Tk 运行库，不能产出可用的 GUI exe。
+
+### 打包命令
+
+在标准 Python 环境下进入工程目录：
+
+```powershell
+python -m pip install -r requirements.txt
+python -m PyInstaller VOBE.spec --noconfirm --clean
+```
+
+产物位于 `dist/VOBE.exe`；分发时保留 exe 同级目录，程序会在 exe 所在目录生成 `logs/` 与 `recordings/`。
+
 ## 自检
 
 ```powershell

@@ -18,7 +18,12 @@ else:
 CONFIG_PATH = BASE_DIR / "config.json"
 LOG_DIR = BASE_DIR / "logs"
 RECORDING_DIR = BASE_DIR / "recordings"
-STATIC_DIR = BASE_DIR / "static"
+
+if getattr(sys, "frozen", False):
+    _MEI = Path(getattr(sys, "_MEIPASS", BASE_DIR))
+    STATIC_DIR = _MEI / "static"
+else:
+    STATIC_DIR = BASE_DIR / "static"
 
 DEFAULT_CONFIG = {
     "host": "0.0.0.0",
