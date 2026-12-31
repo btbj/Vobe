@@ -288,7 +288,8 @@ class VobeDashboard:
             return
         ip = self.status.get("lan_ip", "127.0.0.1")
         port = self.status.get("port", self.cfg["port"])
-        url = f"http://{ip}:{port}"
+        scheme = "https" if self.status.get("https_enabled", True) else "http"
+        url = f"{scheme}://{ip}:{port}"
         self.url_label.configure(text=url)
         self.pair_label.configure(text=str(self.status.get("pair_code", "------")))
         self.platform_label.configure(text=str(self.status.get("platform", "unknown")))
