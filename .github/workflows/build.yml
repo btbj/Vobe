@@ -88,7 +88,11 @@ jobs:
           fi
           "$VENV_PY" -m pip install --upgrade pip
           "$VENV_PY" -m pip install -r requirements.txt pyinstaller
-          "$VENV_PY" -c "import tkinter, aiohttp, av, sounddevice, numpy, pystray; print('deps ok, Tk', tkinter.TkVersion)"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            # 纯 X11 环境没有 GTK/AppIndicator typelib，指定 xorg 后端验证 pystray 可用
+            export PYSTRAY_BACKEND=xorg
+          fi
+          "$VENV_PY" -c "import tkinter, aiohttp, av, sounddevice, numpy; import pystray; print('deps ok, Tk', tkinter.TkVersion)"
           "$VENV_PY" -m unittest tests.test_platform -v
           "$VENV_PY" -m PyInstaller VOBE.spec --noconfirm --clean
 
