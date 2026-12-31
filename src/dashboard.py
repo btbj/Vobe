@@ -116,6 +116,11 @@ class VobeDashboard:
 
     def _start_tray(self) -> None:
         """启动系统托盘图标：左键/双击显示主界面，右键菜单显示主界面/退出程序。"""
+        if sys.platform == "darwin":
+            # pystray 的 macOS 后端要求在主线程运行事件循环，与 Tk mainloop 冲突，
+            # 暂不启用托盘：关闭窗口即退出程序，功能不受影响。
+            self.append_log("macOS 暂不启用系统托盘，关闭窗口即退出程序")
+            return
         try:
             import pystray
             from PIL import Image
