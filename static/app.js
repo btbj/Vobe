@@ -28,6 +28,9 @@
   let status = { pair_code: '', title: 'VOBE', shortcuts: [], mouse: {} };
   let mediaRecorder = null;
   let recording = false;
+  let buttonHeld = false;
+  let starting = false;
+  let micStream = null;
   let bytesReceived = 0;
   let framesReceived = 0;
   let lastTouch = null;
@@ -141,6 +144,7 @@
 
     ws.onclose = () => {
       authed = false;
+      buttonHeld = false;
       micBtn.disabled = true;
       stopRecording();
       if (!stopReconnect) {
@@ -294,42 +298,77 @@
     if (wheelInertiaTimer) { clearInterval(wheelInertiaTimer); wheelInertiaTimer = null; }
   }
 
+  function releaseStream(stream) {
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+  }
+
   async function startRecording() {
-    if (recording || !isMicAvailable()) return;
+    if (recording || starting || !isMicAvailable()) return;
+    starting = true;
+    micLabel.textContent = '请求麦克风...';
+    let stream = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      starting = false;
+      micPermission.textContent = '权限被拒绝';
+      audioInfo.textContent = '麦克风不可用：' + (err.message || err.name || '未知错误');
+      micLabel.textContent = '按住说话';
+      return;
+    }
+    starting = false;
+    micPermission.textContent = '已授权';
+    // 首次授权弹窗会打断按住手势（touchend/touchcancel 已触发）：
+    // 此时手指已抬起或连接已断开，就不能进入录音状态，否则两端状态会错位。
+    if (!buttonHeld || !authed || !ws || ws.readyState !== WebSocket.OPEN) {
+      releaseStream(stream);
+      micLabel.textContent = '按住说话';
+      if (authed) audioInfo.textContent = '麦克风已就绪，请按住说话';
+      setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
+      return;
+    }
+    micStream = stream;
+    try {
       const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
       mediaRecorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      framesReceived = 0;
-      bytesReceived = 0;
-      mediaRecorder.ondataavailable = (e) => {
-        if (e.data && e.data.size && ws && ws.readyState === WebSocket.OPEN) {
-          framesReceived += 1;
-          bytesReceived += e.data.size;
-          e.data.arrayBuffer().then((buf) => ws.send(buf));
-          updateAudioStats();
-        }
-      };
-      send({ type: 'ime_voice_start' });
-      send({ type: 'audio_start' });
-      mediaRecorder.start(250);
-      recording = true;
-      micBtn.classList.add('recording');
-      micLabel.textContent = '松开结束';
-      setStatus('amber', '录音推流中');
     } catch (err) {
-      micPermission.textContent = '权限被拒绝';
-      audioInfo.textContent = '麦克风不可用：' + (err.message || err.name);
+      releaseStream(stream);
+      micStream = null;
+      audioInfo.textContent = '录音初始化失败：' + (err.message || err.name);
+      micLabel.textContent = '按住说话';
+      return;
     }
+    framesReceived = 0;
+    bytesReceived = 0;
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size && ws && ws.readyState === WebSocket.OPEN) {
+        framesReceived += 1;
+        bytesReceived += e.data.size;
+        e.data.arrayBuffer().then((buf) => ws.send(buf));
+        updateAudioStats();
+      }
+    };
+    // 先真正启动录音器，再通知电脑端开始采集，避免出现“电脑端采集中但手机没录”的错位。
+    mediaRecorder.start(250);
+    recording = true;
+    micBtn.classList.add('recording');
+    micLabel.textContent = '松开结束';
+    send({ type: 'ime_voice_start' });
+    send({ type: 'audio_start' });
+    setStatus('amber', '录音推流中');
   }
 
   function stopRecording() {
-    if (!recording) return;
+    if (!recording) {
+      if (starting) micLabel.textContent = '按住说话';
+      return;
+    }
     recording = false;
     micBtn.classList.remove('recording');
     micLabel.textContent = '按住说话';
     if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
-    mediaRecorder?.stream?.getTracks().forEach((t) => t.stop());
+    releaseStream(mediaRecorder?.stream || micStream);
+    micStream = null;
     send({ type: 'audio_end' });
     send({ type: 'ime_voice_end' });
     updateAudioStats();
@@ -338,13 +377,18 @@
 
   micBtn.addEventListener('touchstart', (e) => {
     e.preventDefault();
+    buttonHeld = true;
     startRecording();
   });
   micBtn.addEventListener('touchend', (e) => {
     e.preventDefault();
+    buttonHeld = false;
     stopRecording();
   });
-  micBtn.addEventListener('touchcancel', stopRecording);
+  micBtn.addEventListener('touchcancel', () => {
+    buttonHeld = false;
+    stopRecording();
+  });
 
   function openDrawer() { app.classList.add('drawer-open'); }
   function closeDrawerPanel() { app.classList.remove('drawer-open'); }
@@ -360,7 +404,10 @@
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && recording) stopRecording();
+    if (document.hidden && recording) {
+      buttonHeld = false;
+      stopRecording();
+    }
   });
 
   fetchStatus().then(connect);
