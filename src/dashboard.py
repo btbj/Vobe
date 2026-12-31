@@ -130,12 +130,12 @@ class VobeDashboard:
         left = Card(body, "扫码连接入口")
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
 
-        self.qr_canvas = tk.Label(left.body, bg="#FFFFFF", width=200, height=200)
+        self.qr_canvas = tk.Canvas(left.body, width=200, height=200, bg="#FFFFFF",
+                                   highlightthickness=0)
         self.qr_canvas.pack(pady=(0, 14), anchor="n")
         # 先占位一张 200×200 白底图，避免 Tk 把固定尺寸标签按图片缺失收缩。
         self._qr_image = ImageTk.PhotoImage(Image.new("RGB", (200, 200), "#FFFFFF"))
-        self.qr_canvas.configure(image=self._qr_image)
-        self.qr_canvas.configure(width=200, height=200)
+        self.qr_canvas.create_image(0, 0, anchor="nw", image=self._qr_image)
 
         url_row = tk.Frame(left.body, bg=COLORS["base"], highlightbackground=COLORS["border"],
                            highlightthickness=1)
@@ -255,8 +255,8 @@ class VobeDashboard:
                     data = json.loads(resp.read().decode("utf-8"))
                 if not self._status_queue.full():
                     self._status_queue.put_nowait(data)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.logger.warning("状态采集失败: %s", exc)
             await asyncio.sleep(1.2)
 
     def poll_status(self) -> None:
@@ -270,6 +270,7 @@ class VobeDashboard:
 
     def render_status(self) -> None:
         if not self.status:
+            self.append_log("等待服务状态接口返回…")
             return
         ip = self.status.get("lan_ip", "127.0.0.1")
         port = self.status.get("port", self.cfg["port"])
@@ -313,8 +314,9 @@ class VobeDashboard:
             qr.make(fit=True)
             pil_img = qr.make_image(fill_color="#111827", back_color="#FFFFFF").convert("RGB")
             self._qr_image = ImageTk.PhotoImage(pil_img.resize((200, 200)))
-            self.qr_canvas.configure(image=self._qr_image, width=200, height=200,
-                                     bg="#FFFFFF")
+            self.qr_canvas.delete("all")
+            self.qr_canvas.configure(width=200, height=200, bg="#FFFFFF")
+            self.qr_canvas.create_image(0, 0, anchor="nw", image=self._qr_image)
             self.append_log(f"二维码已生成: {url}")
         except Exception as exc:
             self.append_log(f"二维码生成失败: {exc}")
