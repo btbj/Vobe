@@ -34,6 +34,7 @@
     <section class="shortcuts" id="key-grid"></section>
 
     <section class="voice-area">
+      <div class="level-meter" aria-hidden="true"><div class="level-bar" id="level-bar"></div></div>
       <button class="voice-btn" id="mic-btn" disabled>
         <span class="mic-icon">🎤</span>
         <span id="mic-label">连接后按住说话</span>
@@ -54,6 +55,26 @@
       <div class="drawer-row">
         <span>配对码</span>
         <input id="pair-input" class="pin-input" inputmode="numeric" maxlength="6" autocomplete="off">
+      </div>
+      <div class="drawer-row">
+        <span>鼠标灵敏度</span>
+        <b id="sens-value">1.0x</b>
+      </div>
+      <div class="drawer-slider-row">
+        <input type="range" id="sens-range" min="0.2" max="3" step="0.1" value="1.0" aria-label="鼠标灵敏度">
+      </div>
+      <div class="drawer-row">
+        <span>滚轮灵敏度</span>
+        <b id="wheel-value">1.5x</b>
+      </div>
+      <div class="drawer-slider-row">
+        <input type="range" id="wheel-range" min="0.5" max="4" step="0.1" value="1.5" aria-label="滚轮灵敏度">
+      </div>
+      <div class="drawer-row">
+        <span>已连接设备</span><b id="drawer-clients">0</b>
+      </div>
+      <div class="drawer-row">
+        <span>默认麦克风</span><b id="drawer-mic-switch">--</b>
       </div>
       <div class="drawer-row">
         <span>音频格式</span><b>WebM/Opus</b>

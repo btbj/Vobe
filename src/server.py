@@ -19,6 +19,7 @@ import qrcode
 
 from . import auth, config
 from .core.audio_bridge import AudioRecorder
+from .core.discovery import DiscoveryBroadcaster
 from .core.platform.factory import create_backend
 
 
@@ -35,6 +36,12 @@ class VobeServer:
         self._ime_held = False
         self._ime_active_hotkey = ""
         self._ws_count = 0
+        self._clients: dict[int, dict[str, Any]] = {}
+        self._default_input_enabled = bool(cfg.get("audio", {}).get("auto_switch_input", False))
+        self._default_input_switched = False
+        self._default_input_message = "未启用自动切换"
+        self._audio_peak = 0.0
+        self._audio_peak_at = 0.0
         self._last_instruction = "—"
         self._last_instruction_time = ""
         self._connect_started_at: float | None = None
@@ -53,6 +60,9 @@ class VobeServer:
         ]
         self._startup_error: str = ""
         self._entry_marks: list[str] = []
+        self._discovery = DiscoveryBroadcaster(
+            cfg.get("discovery", {}), self._discovery_info, logger
+        )
         # 作为启动链路兜底：服务对象创建后立即初始化证书，避免看板/命令行入口遗漏调用。
         self._cert_pair = self.ensure_cert_pair()
 
@@ -190,6 +200,8 @@ class VobeServer:
             ok = session.authenticate(msg.get("code", ""))
             await self._send(ws, {"type": "auth_result", "ok": ok, "token": session.token if ok else ""})
             self.logger.info("配对%s", "成功" if ok else "失败")
+            if ok:
+                self._maybe_switch_default_input()
             return
 
         session.require_auth()
@@ -223,16 +235,109 @@ class VobeServer:
             self._record_instruction("滚轮滚动")
             self.logger.info("滚轮 %s", msg.get("delta", 120))
         elif mtype == "debug":
-            self.logger.info("前端诊断: bytes=%s peak=%s", msg.get("bytes"), msg.get("peak"))
+            self._record_debug(msg)
         elif mtype == "config_get":
-            await self._send(ws, {
-                "type": "config",
-                "mouse": self.cfg["mouse"],
-                "shortcuts": self.cfg["web"].get("shortcuts", []),
-                "ime": self.cfg["ime"],
-            })
+            await self._send(ws, self._config_payload())
+        elif mtype == "config_set":
+            await self._handle_config_set(ws, msg)
         else:
             await self._send(ws, {"type": "error", "message": f"未知指令: {mtype}"})
+
+    def _config_payload(self) -> dict[str, Any]:
+        return {
+            "type": "config",
+            "mouse": self.cfg["mouse"],
+            "shortcuts": self.cfg["web"].get("shortcuts", []),
+            "ime": self.cfg["ime"],
+            "default_input": self._default_input_state(),
+        }
+
+    async def _handle_config_set(self, ws: web.WebSocketResponse, msg: dict[str, Any]) -> None:
+        """允许手机端在运行期调整灵敏度等配置，并写回 config.json。"""
+        changed: list[str] = []
+        mouse = msg.get("mouse")
+        if isinstance(mouse, dict):
+            if "sensitivity" in mouse:
+                try:
+                    value = max(0.2, min(3.0, float(mouse["sensitivity"])))
+                except (TypeError, ValueError):
+                    value = None
+                if value is not None and abs(value - float(self.cfg["mouse"].get("sensitivity", 1.0))) > 1e-6:
+                    self.cfg["mouse"]["sensitivity"] = round(value, 2)
+                    changed.append(f"sensitivity={self.cfg['mouse']['sensitivity']}")
+            if "wheel_ratio" in mouse:
+                try:
+                    value = max(0.2, min(5.0, float(mouse["wheel_ratio"])))
+                except (TypeError, ValueError):
+                    value = None
+                if value is not None and abs(value - float(self.cfg["mouse"].get("wheel_ratio", 1.5))) > 1e-6:
+                    self.cfg["mouse"]["wheel_ratio"] = round(value, 2)
+                    changed.append(f"wheel_ratio={self.cfg['mouse']['wheel_ratio']}")
+            if "inertia" in mouse:
+                inertia = bool(mouse["inertia"])
+                if inertia != bool(self.cfg["mouse"].get("inertia", True)):
+                    self.cfg["mouse"]["inertia"] = inertia
+                    changed.append(f"inertia={inertia}")
+        ime = msg.get("ime")
+        if isinstance(ime, dict) and ime.get("voice_mode") in ("hold", "toggle"):
+            if ime["voice_mode"] != self.cfg["ime"].get("voice_mode"):
+                self.cfg["ime"]["voice_mode"] = ime["voice_mode"]
+                changed.append(f"voice_mode={ime['voice_mode']}")
+        if changed:
+            try:
+                config.save_config(self.cfg)
+            except Exception as exc:
+                self.logger.warning("保存 config.json 失败: %s", exc)
+            self.logger.info("配置已更新: %s", ", ".join(changed))
+        await self._send(ws, {**self._config_payload(), "saved": bool(changed)})
+
+    def _record_debug(self, msg: dict[str, Any]) -> None:
+        try:
+            self._audio_peak = max(0.0, float(msg.get("peak", 0.0) or 0.0))
+            self._audio_peak_at = time.time()
+        except (TypeError, ValueError):
+            pass
+        self.logger.debug("前端诊断: bytes=%s peak=%s", msg.get("bytes"), msg.get("peak"))
+
+    # ---- 默认麦克风自动切换（二期，可配置） ----
+    def _default_input_state(self) -> dict[str, Any]:
+        return {
+            "enabled": self._default_input_enabled,
+            "switched": self._default_input_switched,
+            "message": self._default_input_message,
+            "keyword": self.cfg.get("audio", {}).get("input_device_keyword", ""),
+        }
+
+    def _maybe_switch_default_input(self) -> None:
+        if not self._default_input_enabled:
+            self._default_input_message = "未启用自动切换"
+            return
+        keyword = str(self.cfg.get("audio", {}).get("input_device_keyword", "") or "")
+        ok, message = self.backend.switch_default_input(keyword)
+        self._default_input_switched = ok
+        self._default_input_message = message
+        if ok:
+            self.logger.info("默认麦克风切换: %s", message)
+        else:
+            self.logger.warning("默认麦克风切换未生效: %s", message)
+
+    def _restore_default_input(self) -> None:
+        if not self._default_input_switched:
+            return
+        ok, message = self.backend.restore_default_input()
+        self._default_input_switched = False
+        self._default_input_message = message
+        self.logger.info("默认麦克风恢复: %s", message)
+
+    def _discovery_info(self) -> dict[str, Any]:
+        return {
+            "name": "VOBE",
+            "hostname": socket.gethostname(),
+            "ips": [self._lan_ip()],
+            "port": int(self.cfg.get("port", 8080)),
+            "https": self._cert_pair is not None,
+            "pair_code": str(self.cfg.get("pair_code", "")),
+        }
 
     def _record_instruction(self, label: str) -> None:
         self._last_instruction = label or "—"
@@ -293,6 +398,8 @@ class VobeServer:
         self._ws_count += 1
         self._connect_started_at = time.time()
         peer = request.remote
+        client_key = id(ws)
+        self._clients[client_key] = {"peer": peer, "since": time.strftime("%H:%M:%S"), "authed": False}
         self.logger.info("设备连接: %s，当前连接数 %d", peer, self._ws_count)
         try:
             async for msg in ws:
@@ -302,6 +409,8 @@ class VobeServer:
                         self.audio.feed(msg.data)
                     elif msg.type == WSMsgType.TEXT:
                         await self._handle_text(ws, session, msg.data)
+                        if session.authenticated:
+                            self._clients[client_key]["authed"] = True
                     elif msg.type == WSMsgType.ERROR:
                         self.logger.warning("WebSocket 错误: %s", ws.exception())
                 except PermissionError as exc:
@@ -312,9 +421,11 @@ class VobeServer:
         finally:
             self._ime_release_safely()
             self.audio.stop()
+            self._clients.pop(client_key, None)
             self._ws_count -= 1
             if self._ws_count == 0:
                 self._connect_started_at = None
+                self._restore_default_input()
             self.logger.info("设备断开: %s，当前连接数 %d", peer, self._ws_count)
         return ws
 
@@ -332,11 +443,21 @@ class VobeServer:
             "audio": {
                 **self.cfg["audio"],
                 "stats": self.audio.stats(),
+                "level": {
+                    "peak": round(self._audio_peak, 4),
+                    "at": self._audio_peak_at,
+                },
             },
             "mouse": self.cfg["mouse"],
             "shortcuts": self.cfg["web"].get("shortcuts", []),
             "ime": self.cfg["ime"],
             "connected": self._ws_count,
+            "clients": list(self._clients.values()),
+            "default_input": self._default_input_state(),
+            "discovery": {
+                "enabled": self._discovery.enabled,
+                "running": self._discovery.running,
+            },
             "last_instruction": self._last_instruction,
             "last_instruction_time": self._last_instruction_time,
             "session_uptime": uptime,
@@ -400,7 +521,16 @@ class VobeServer:
         app.router.add_get("/api/debug", self.debug_handler)
         app.router.add_get("/api/qrcode", self.qrcode_handler)
         app.router.add_static("/static", path=config.STATIC_DIR, name="static")
+        app.on_startup.append(self._on_startup)
+        app.on_cleanup.append(self._on_cleanup)
         return app
+
+    async def _on_startup(self, app: web.Application) -> None:
+        self._discovery.start()
+
+    async def _on_cleanup(self, app: web.Application) -> None:
+        self._discovery.stop()
+        self._restore_default_input()
 
     async def index_handler(self, request: web.Request) -> web.Response:
         index_path = config.STATIC_DIR / "index.html"

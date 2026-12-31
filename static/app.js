@@ -19,6 +19,13 @@
   const pairInput = document.getElementById('pair-input');
   const reconnectBtn = document.getElementById('reconnect-btn');
   const micPermission = document.getElementById('mic-permission');
+  const levelBar = document.getElementById('level-bar');
+  const sensRange = document.getElementById('sens-range');
+  const sensValue = document.getElementById('sens-value');
+  const wheelRange = document.getElementById('wheel-range');
+  const wheelValue = document.getElementById('wheel-value');
+  const drawerClients = document.getElementById('drawer-clients');
+  const drawerMicSwitch = document.getElementById('drawer-mic-switch');
 
   let ws = null;
   let authed = false;
@@ -31,6 +38,11 @@
   let buttonHeld = false;
   let starting = false;
   let micStream = null;
+  let audioCtx = null;
+  let analyser = null;
+  let levelTimer = null;
+  let levelBuf = null;
+  let lastDebugAt = 0;
   let bytesReceived = 0;
   let framesReceived = 0;
   let lastTouch = null;
@@ -94,6 +106,24 @@
     micPermission.textContent = '可用';
   }
 
+  function applyConfigToUI() {
+    const mouse = status.mouse || {};
+    const sens = Number(mouse.sensitivity || 1.0);
+    const ratio = Number(mouse.wheel_ratio || 1.5);
+    if (document.activeElement !== sensRange) sensRange.value = String(sens);
+    sensValue.textContent = `${sens.toFixed(1)}x`;
+    if (document.activeElement !== wheelRange) wheelRange.value = String(ratio);
+    wheelValue.textContent = `${ratio.toFixed(1)}x`;
+  }
+
+  function applyStatusToUI(st) {
+    if (!st) return;
+    drawerClients.textContent = String(st.connected || 0);
+    const sw = st.default_input || {};
+    drawerMicSwitch.textContent = sw.switched ? '已切到虚拟声卡' : (sw.enabled ? '跟随连接切换' : '未启用');
+    applyConfigToUI();
+  }
+
   async function fetchStatus() {
     try {
       const res = await fetch('/api/status');
@@ -104,6 +134,7 @@
       document.title = status.title || 'VOBE';
       renderShortcuts();
       detectMicPermission();
+      applyStatusToUI(status);
     } catch (err) {
       audioInfo.textContent = '状态获取失败';
     }
@@ -138,6 +169,7 @@
         status.mouse = msg.mouse || status.mouse;
         status.shortcuts = msg.shortcuts || status.shortcuts;
         renderShortcuts();
+        applyConfigToUI();
       }
       if (msg.type === 'error') audioInfo.textContent = msg.message || '错误';
     };
@@ -302,6 +334,56 @@
     if (stream) stream.getTracks().forEach((t) => t.stop());
   }
 
+  function startLevelMeter(stream) {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      audioCtx = new Ctx();
+      const source = audioCtx.createMediaStreamSource(stream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      levelBuf = new Uint8Array(analyser.fftSize);
+      lastDebugAt = 0;
+      levelTimer = setInterval(() => {
+        if (!analyser || !levelBuf) return;
+        analyser.getByteTimeDomainData(levelBuf);
+        let peak = 0;
+        let sum = 0;
+        for (let i = 0; i < levelBuf.length; i += 1) {
+          const v = (levelBuf[i] - 128) / 128;
+          if (Math.abs(v) > peak) peak = Math.abs(v);
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / levelBuf.length);
+        const pct = clamp(Math.round(Math.max(peak, rms * 1.6) * 100), 0, 100);
+        levelBar.style.width = `${pct}%`;
+        levelBar.classList.toggle('hot', pct > 80);
+        const now = Date.now();
+        if (now - lastDebugAt >= 800) {
+          lastDebugAt = now;
+          send({ type: 'debug', bytes: bytesReceived, peak: Math.round(peak * 1000) });
+        }
+      }, 80);
+    } catch (err) {
+      // 电平显示失败不影响正常录音推流
+    }
+  }
+
+  function stopLevelMeter() {
+    if (levelTimer) { clearInterval(levelTimer); levelTimer = null; }
+    analyser = null;
+    levelBuf = null;
+    if (audioCtx) {
+      try { audioCtx.close(); } catch (err) { /* ignore */ }
+      audioCtx = null;
+    }
+    if (levelBar) {
+      levelBar.style.width = '0%';
+      levelBar.classList.remove('hot');
+    }
+  }
+
   async function startRecording() {
     if (recording || starting || !isMicAvailable()) return;
     starting = true;
@@ -351,6 +433,7 @@
     // 先真正启动录音器，再通知电脑端开始采集，避免出现“电脑端采集中但手机没录”的错位。
     mediaRecorder.start(250);
     recording = true;
+    startLevelMeter(stream);
     micBtn.classList.add('recording');
     micLabel.textContent = '松开结束';
     send({ type: 'ime_voice_start' });
@@ -367,6 +450,7 @@
     micBtn.classList.remove('recording');
     micLabel.textContent = '按住说话';
     if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+    stopLevelMeter();
     releaseStream(mediaRecorder?.stream || micStream);
     micStream = null;
     send({ type: 'audio_end' });
@@ -392,9 +476,26 @@
 
   function openDrawer() { app.classList.add('drawer-open'); }
   function closeDrawerPanel() { app.classList.remove('drawer-open'); }
-  settingsBtn.addEventListener('click', openDrawer);
+  settingsBtn.addEventListener('click', () => { openDrawer(); fetchStatus(); });
   closeDrawer.addEventListener('click', closeDrawerPanel);
   settingsMask.addEventListener('click', closeDrawerPanel);
+
+  sensRange.addEventListener('input', () => {
+    sensValue.textContent = `${Number(sensRange.value).toFixed(1)}x`;
+  });
+  sensRange.addEventListener('change', () => {
+    const value = Number(sensRange.value);
+    status.mouse = { ...(status.mouse || {}), sensitivity: value };
+    send({ type: 'config_set', mouse: { sensitivity: value } });
+  });
+  wheelRange.addEventListener('input', () => {
+    wheelValue.textContent = `${Number(wheelRange.value).toFixed(1)}x`;
+  });
+  wheelRange.addEventListener('change', () => {
+    const value = Number(wheelRange.value);
+    status.mouse = { ...(status.mouse || {}), wheel_ratio: value };
+    send({ type: 'config_set', mouse: { wheel_ratio: value } });
+  });
 
   reconnectBtn.addEventListener('click', () => {
     stopReconnect = false;

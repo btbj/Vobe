@@ -65,6 +65,7 @@ DEFAULT_CONFIG = {
         ],
     },
     "log_level": "INFO",
+    "discovery": {"enabled": False, "udp_port": 28766, "interval_seconds": 3},
 }
 
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 from ctypes import wintypes
 
 from .base import PlatformBackend
@@ -207,3 +208,29 @@ class WindowsBackend(PlatformBackend):
             _key_event(_vk_for(main), key_up=True)
         for mod in reversed(modifiers):
             _key_event(_vk_for(mod), key_up=True)
+
+    def release_all(self) -> None:
+        for mod in ("ctrl", "shift", "alt", "win"):
+            _key_event(MODIFIER_VK[mod], key_up=True)
+
+    # ---- 默认麦克风切换（二期，纯 ctypes/COM） ----
+    def _audio_input(self, keyword: str):
+        from .windows_audio import DefaultAudioInput
+
+        helper = getattr(self, "_default_audio", None)
+        if helper is None:
+            helper = DefaultAudioInput(logging.getLogger("vobe"), keyword)
+            self._default_audio = helper
+        return helper
+
+    def switch_default_input(self, keyword: str) -> tuple[bool, str]:
+        return self._audio_input(keyword).switch_to_virtual()
+
+    def restore_default_input(self) -> tuple[bool, str]:
+        helper = getattr(self, "_default_audio", None)
+        if helper is None:
+            return True, "未改动默认麦克风"
+        return helper.restore()
+
+    def list_input_devices(self) -> list[str]:
+        return self._audio_input("").list_capture_devices()

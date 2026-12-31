@@ -375,7 +375,13 @@ class VobeDashboard:
         self.sensitivity_label.configure(text=f"{float(mouse.get('sensitivity', 1.0)):.1f}x")
         self.mode_label.configure(text=self.status.get("ime", {}).get("voice_mode", "hold"))
         self.save_label.configure(text="已开启" if self.status.get("audio", {}).get("save_enabled") else "已关闭")
-        self.device_label.configure(text="关闭")
+        default_input = self.status.get("default_input", {})
+        if default_input.get("switched"):
+            self.device_label.configure(text="已切换", fg=COLORS["green"])
+        elif default_input.get("enabled"):
+            self.device_label.configure(text="待切换", fg=COLORS["amber"])
+        else:
+            self.device_label.configure(text="关闭", fg=COLORS["cyan"])
 
     def _render_qrcode(self, url: str) -> None:
         try:

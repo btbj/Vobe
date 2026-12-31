@@ -21,6 +21,7 @@ a = Analysis(
         'cryptography.hazmat.primitives.hashes',
         'cryptography.x509.oid',
         'cryptography.hazmat.bindings._rust',
+        'src.core.platform.windows_audio',
     ],
     hookspath=[],
     hooksconfig={},

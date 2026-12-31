@@ -40,3 +40,17 @@ class PlatformBackend(ABC):
 
     def release_all(self) -> None:
         """断线兜底释放，默认无额外动作。"""
+
+    # ---- 音频端点能力（可选，二期） ----
+    def switch_default_input(self, keyword: str) -> tuple[bool, str]:
+        """把系统默认麦克风切到名称包含 keyword 的录音端。返回 (成功, 状态文案)。"""
+        return False, "当前平台未实现默认麦克风切换"
+
+    def restore_default_input(self) -> tuple[bool, str]:
+        """恢复连接前的默认麦克风。"""
+        return True, "未改动默认麦克风"
+
+    def list_input_devices(self) -> list[str]:
+        """列出可用录音端点友好名（诊断用）。"""
+        return []
+

@@ -34,6 +34,8 @@ async def main() -> None:
             assert status["pair_code"] == cfg["pair_code"]
             assert status["shortcuts"]
             assert "wheel_ratio" in status["mouse"]
+            assert "clients" in status and "default_input" in status and "discovery" in status
+            assert "level" in status["audio"]
             print("OK 状态接口:", status["platform"])
 
         async with session.get(f"{base}/api/qrcode") as resp:
@@ -50,6 +52,13 @@ async def main() -> None:
             msg = json.loads((await ws.receive()).data)
             assert msg["ok"]
             print("OK 正确配对码通过")
+
+            await ws.send_str(json.dumps({"type": "config_get"}))
+            conf = json.loads((await ws.receive()).data)
+            assert conf["type"] == "config" and "default_input" in conf
+            print("OK 配置查询包含默认麦克风状态")
+
+            await ws.send_str(json.dumps({"type": "debug", "bytes": 128, "peak": 512}))
 
             await ws.send_str(json.dumps({"type": "audio_start"}))
             await ws.send_str(json.dumps({"type": "wheel", "delta": 30}))
