@@ -36,11 +36,22 @@ DEFAULT_CONFIG = {
         "input_device_keyword": "CABLE Output",
         "auto_switch_input": False,
     },
-    "mouse": {"sensitivity": 1.0},
+    "mouse": {"sensitivity": 1.0, "wheel_ratio": 1.5, "inertia": True},
     "ime": {
         "voice_trigger": "off",
         "voice_mode": "hold",
         "voice_hotkey": "",
+    },
+    "web": {
+        "title": "VOBE",
+        "shortcuts": [
+            {"label": "复制", "code": "ctrl+c"},
+            {"label": "粘贴", "code": "ctrl+v"},
+            {"label": "回车", "code": "enter"},
+            {"label": "退格", "code": "backspace"},
+            {"label": "切换窗口", "code": "alt+tab"},
+            {"label": "Esc", "code": "escape"},
+        ],
     },
     "security": {"allowed_origins": []},
     "log_level": "INFO",

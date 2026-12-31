@@ -19,6 +19,15 @@ class AudioRecorder:
         self._session_started = False
         self.bytes_received = 0
         self.frames_received = 0
+        self.current_file = ""
+
+    def stats(self) -> dict:
+        return {
+            "active": self._session_started,
+            "bytes": self.bytes_received,
+            "frames": self.frames_received,
+            "file": self.current_file,
+        }
 
     def start(self) -> None:
         self.stop()
@@ -27,6 +36,7 @@ class AudioRecorder:
             return
         self.save_dir.mkdir(parents=True, exist_ok=True)
         filename = f"vobe-{time.strftime('%Y%m%d-%H%M%S')}.webm"
+        self.current_file = filename
         self._file = (self.save_dir / filename).open("ab")
         self._session_started = True
         self.bytes_received = 0
@@ -48,6 +58,7 @@ class AudioRecorder:
             self._file = None
         self._session_started = False
         self.logger.info("音频录制结束，帧=%s 字节=%s", self.frames_received, self.bytes_received)
+        self.current_file = ""
 
     def close(self) -> None:
         self.stop()

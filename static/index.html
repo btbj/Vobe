@@ -18,18 +18,15 @@
         <span id="server-addr" class="muted"></span>
         <span id="pair-code-label" class="muted"></span>
       </div>
+      <div class="qr-row">
+        <img id="qr-img" alt="扫码连接" class="qr-img">
+        <div class="qr-tip">手机与电脑连接同一 Wi‑Fi，扫码打开本页</div>
+      </div>
     </header>
 
     <section class="panel">
       <div class="panel-title">快捷按键</div>
-      <div class="key-grid">
-        <button class="key-btn" data-code="ctrl+c">复制</button>
-        <button class="key-btn" data-code="ctrl+v">粘贴</button>
-        <button class="key-btn" data-code="enter">回车</button>
-        <button class="key-btn" data-code="backspace">退格</button>
-        <button class="key-btn" data-code="alt+tab">切换窗口</button>
-        <button class="key-btn" data-code="escape">Esc</button>
-      </div>
+      <div id="key-grid" class="key-grid"></div>
     </section>
 
     <section class="panel touch-panel">
@@ -41,6 +38,7 @@
     <section class="panel audio-panel">
       <button id="mic-btn" class="mic-btn" disabled>连接后按住说话</button>
       <div id="audio-info" class="muted">音频将分片上传到电脑保存</div>
+      <div id="audio-stats" class="stats muted"></div>
     </section>
   </main>
   <script src="/static/app.js"></script>

@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
 from typing import Any
 
 from aiohttp import web, WSMsgType
+import qrcode
 
 from . import auth, config
 from .core.audio_bridge import AudioRecorder
@@ -74,6 +76,13 @@ class VobeServer:
             self.logger.info("滚轮 %s", msg.get("delta", 120))
         elif mtype == "debug":
             self.logger.info("前端诊断: bytes=%s peak=%s", msg.get("bytes"), msg.get("peak"))
+        elif mtype == "config_get":
+            await self._send(ws, {
+                "type": "config",
+                "mouse": self.cfg["mouse"],
+                "shortcuts": self.cfg["web"].get("shortcuts", []),
+                "ime": self.cfg["ime"],
+            })
         else:
             await self._send(ws, {"type": "error", "message": f"未知指令: {mtype}"})
 
@@ -162,19 +171,45 @@ class VobeServer:
             "pair_code": self.cfg["pair_code"],
             "title": self.cfg["web"].get("title", "VOBE"),
             "audio": {
-                "format": self.cfg["audio"].get("format"),
-                "save_enabled": self.cfg["audio"].get("save_enabled"),
+                **self.cfg["audio"],
+                "stats": self.audio.stats(),
             },
-            "mouse_sensitivity": self.cfg["mouse"].get("sensitivity", 1.0),
+            "mouse": self.cfg["mouse"],
+            "shortcuts": self.cfg["web"].get("shortcuts", []),
+            "ime": self.cfg["ime"],
             "connected": self._ws_count,
         }
         return web.json_response(payload)
+
+    async def qrcode_handler(self, request: web.Request) -> web.Response:
+        ip = self._lan_ip()
+        url = f"http://{ip}:{self.cfg['port']}/"
+        qr = qrcode.QRCode(border=2, box_size=8)
+        qr.add_data(url)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="#333333", back_color="white")
+        from io import BytesIO
+
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        return web.Response(body=buf.getvalue(), content_type="image/png")
+
+    def _lan_ip(self) -> str:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("8.8.8.8", 80))
+            return sock.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+        finally:
+            sock.close()
 
     def build_app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/", self.index_handler)
         app.router.add_get("/ws", self.ws_handler)
         app.router.add_get("/api/status", self.status_handler)
+        app.router.add_get("/api/qrcode", self.qrcode_handler)
         app.router.add_static("/static", path=config.STATIC_DIR, name="static")
         return app
 

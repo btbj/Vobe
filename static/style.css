@@ -43,6 +43,23 @@ body {
   justify-content: space-between;
 }
 
+.qr-row {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.qr-img {
+  width: 88px;
+  height: 88px;
+  border-radius: 14px;
+  background: white;
+  box-shadow: inset 3px 3px 6px var(--shadow-dark), inset -3px -3px 6px var(--shadow-light);
+}
+.qr-tip { color: var(--muted); font-size: 13px; line-height: 1.6; }
+
+.stats { margin-top: 8px; min-height: 18px; }
+
 .status-row + .meta-row { margin-top: 10px; }
 
 .dot {

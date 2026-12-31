@@ -6,18 +6,29 @@
   const pairLabel = document.getElementById('pair-code-label');
   const micBtn = document.getElementById('mic-btn');
   const audioInfo = document.getElementById('audio-info');
+  const audioStats = document.getElementById('audio-stats');
   const touchpad = document.getElementById('touchpad');
   const wheelbar = document.getElementById('wheelbar');
+  const keyGrid = document.getElementById('key-grid');
+  const qrImg = document.getElementById('qr-img');
 
   let ws = null;
   let authed = false;
   let reconnectTimer = null;
   let reconnectDelay = 1000;
-  let status = { pair_code: '', title: 'VOBE' };
+  let status = { pair_code: '', title: 'VOBE', shortcuts: [], mouse: {} };
   let mediaRecorder = null;
   let recording = false;
+
   let lastTouch = null;
+  let lastTouchTime = 0;
+  let touchVelocity = { x: 0, y: 0 };
+  let inertiaTimer = null;
+
   let lastWheelY = null;
+  let lastWheelTime = 0;
+  let wheelVelocity = 0;
+  let wheelInertiaTimer = null;
 
   function setStatus(state, text) {
     statusDot.className = `dot ${state}`;
@@ -29,6 +40,27 @@
     return `${proto}://${location.host}/ws`;
   }
 
+  function renderShortcuts() {
+    keyGrid.innerHTML = '';
+    (status.shortcuts || []).forEach((item) => {
+      const btn = document.createElement('button');
+      btn.className = 'key-btn';
+      btn.textContent = item.label;
+      btn.dataset.code = item.code;
+      btn.addEventListener('click', () => send({ type: 'key', code: item.code }));
+      keyGrid.appendChild(btn);
+    });
+  }
+
+  function renderAudioStats(stats) {
+    if (!stats || !stats.active) {
+      audioStats.textContent = '';
+      return;
+    }
+    const kb = (stats.bytes / 1024).toFixed(1);
+    audioStats.textContent = `已上传 ${stats.frames} 帧 · ${kb} KB`;
+  }
+
   async function fetchStatus() {
     try {
       const res = await fetch('/api/status');
@@ -37,6 +69,9 @@
       serverAddr.textContent = location.host;
       pairLabel.textContent = `配对码: ${status.pair_code || ''}`;
       document.title = status.title || 'VOBE';
+      qrImg.src = '/api/qrcode';
+      renderShortcuts();
+      renderAudioStats(status.audio && status.audio.stats);
     } catch (err) {
       audioInfo.textContent = '状态获取失败';
     }
@@ -62,6 +97,11 @@
         } else {
           setStatus('offline', '配对失败');
         }
+      }
+      if (msg.type === 'config') {
+        status.mouse = msg.mouse || status.mouse;
+        status.shortcuts = msg.shortcuts || status.shortcuts;
+        renderShortcuts();
       }
       if (msg.type === 'error') {
         audioInfo.textContent = msg.message || '错误';
@@ -93,44 +133,98 @@
     }
   }
 
-  function sendKey(code) { send({ type: 'key', code }); }
-  document.querySelectorAll('.key-btn').forEach((btn) => {
-    btn.addEventListener('click', () => sendKey(btn.dataset.code));
-  });
+  function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
 
   touchpad.addEventListener('touchstart', (e) => {
+    stopInertia();
     const t = e.touches[0];
     lastTouch = { x: t.clientX, y: t.clientY };
+    lastTouchTime = Date.now();
+    touchVelocity = { x: 0, y: 0 };
   }, { passive: true });
 
   touchpad.addEventListener('touchmove', (e) => {
     if (!lastTouch) return;
     const t = e.touches[0];
+    const now = Date.now();
+    const dt = Math.max(now - lastTouchTime, 1);
     const dx = Math.round(t.clientX - lastTouch.x);
     const dy = Math.round(t.clientY - lastTouch.y);
     if (dx || dy) send({ type: 'mouse_move', dx, dy });
+    touchVelocity.x = 0.6 * (dx / dt) + 0.4 * touchVelocity.x;
+    touchVelocity.y = 0.6 * (dy / dt) + 0.4 * touchVelocity.y;
     lastTouch = { x: t.clientX, y: t.clientY };
+    lastTouchTime = now;
   }, { passive: true });
 
   touchpad.addEventListener('touchend', (e) => {
-    const moved = lastTouch;
+    const shouldClick = lastTouch && e.changedTouches.length;
     lastTouch = null;
-    if (moved && e.changedTouches.length) send({ type: 'click', button: 'left' });
+    if (shouldClick) send({ type: 'click', button: 'left' });
+    if (status.mouse.inertia !== false) startTouchInertia();
   });
 
+  function startTouchInertia() {
+    if (!status.mouse.inertia) return;
+    const vx = touchVelocity.x;
+    const vy = touchVelocity.y;
+    if (Math.abs(vx) < 0.02 && Math.abs(vy) < 0.02) return;
+    stopInertia();
+    inertiaTimer = setInterval(() => {
+      vx *= 0.9;
+      vy *= 0.9;
+      const dx = Math.round(vx * 16);
+      const dy = Math.round(vy * 16);
+      if (Math.abs(vx) < 0.02 && Math.abs(vy) < 0.02) { stopInertia(); return; }
+      if (dx || dy) send({ type: 'mouse_move', dx, dy });
+    }, 16);
+  }
+
+  function stopInertia() {
+    if (inertiaTimer) { clearInterval(inertiaTimer); inertiaTimer = null; }
+  }
+
   wheelbar.addEventListener('touchstart', (e) => {
+    stopWheelInertia();
     lastWheelY = e.touches[0].clientY;
+    lastWheelTime = Date.now();
+    wheelVelocity = 0;
   }, { passive: true });
 
   wheelbar.addEventListener('touchmove', (e) => {
     if (lastWheelY === null) return;
     const y = e.touches[0].clientY;
-    const delta = Math.round((lastWheelY - y) * 1.5);
+    const now = Date.now();
+    const dt = Math.max(now - lastWheelTime, 1);
+    const ratio = Number(status.mouse.wheel_ratio || 1.5);
+    const delta = Math.round((lastWheelY - y) * ratio);
     if (delta) send({ type: 'wheel', delta });
+    wheelVelocity = 0.6 * ((lastWheelY - y) / dt) + 0.4 * wheelVelocity;
     lastWheelY = y;
+    lastWheelTime = now;
   }, { passive: true });
 
-  wheelbar.addEventListener('touchend', () => { lastWheelY = null; });
+  wheelbar.addEventListener('touchend', () => {
+    lastWheelY = null;
+    startWheelInertia();
+  });
+
+  function startWheelInertia() {
+    if (!status.mouse.inertia) return;
+    let v = wheelVelocity;
+    if (Math.abs(v) < 0.02) return;
+    stopWheelInertia();
+    wheelInertiaTimer = setInterval(() => {
+      v *= 0.9;
+      const delta = Math.round(v * 24);
+      if (Math.abs(v) < 0.02) { stopWheelInertia(); return; }
+      if (delta) send({ type: 'wheel', delta });
+    }, 16);
+  }
+
+  function stopWheelInertia() {
+    if (wheelInertiaTimer) { clearInterval(wheelInertiaTimer); wheelInertiaTimer = null; }
+  }
 
   async function startRecording() {
     if (recording) return;
@@ -165,6 +259,7 @@
     send({ type: 'audio_end' });
     send({ type: 'ime_voice_end' });
     audioInfo.textContent = '音频已停止上传';
+    renderAudioStats(null);
   }
 
   micBtn.addEventListener('touchstart', (e) => {

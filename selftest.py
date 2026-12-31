@@ -32,7 +32,13 @@ async def main() -> None:
         async with session.get(f"{base}/api/status") as resp:
             status = await resp.json()
             assert status["pair_code"] == cfg["pair_code"]
+            assert status["shortcuts"]
+            assert "wheel_ratio" in status["mouse"]
             print("OK 状态接口:", status["platform"])
+
+        async with session.get(f"{base}/api/qrcode") as resp:
+            assert resp.status == 200 and resp.content_type == "image/png"
+            print("OK 二维码接口返回 PNG")
 
         async with session.ws_connect(f"{base}/ws") as ws:
             await ws.send_str(json.dumps({"type": "auth", "code": "wrong"}))
