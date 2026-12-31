@@ -49,8 +49,8 @@ class VobeDashboard:
         self.root = tk.Tk()
         self.root.title("VOBE 状态看板")
         self.root.configure(bg=COLORS["canvas"])
-        self.root.geometry("1080x720")
-        self.root.minsize(960, 640)
+        self.root.geometry("1020x640")
+        self.root.minsize(920, 600)
 
         self.status: dict[str, Any] = {}
         self._status_queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=4)
@@ -89,17 +89,17 @@ class VobeDashboard:
         self.platform_label.pack(side="right", padx=24)
         tk.Label(topbar, text="v1.0.0-mvp", bg="#16191D", fg=COLORS["text_secondary"], font=("Consolas", 10)).pack(side="right", padx=12)
 
-        body = ttk.Frame(self.root, padding=24)
+        body = ttk.Frame(self.root, padding=16)
         body.pack(fill="both", expand=True)
-        body.columnconfigure(0, weight=0, minsize=360)
+        body.columnconfigure(0, weight=0, minsize=280)
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
 
-        left = ttk.Frame(body, style="Card.TFrame", padding=20)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 20))
+        left = ttk.Frame(body, style="Card.TFrame", padding=16)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
         ttk.Label(left, text="扫码连接入口", style="Title.TLabel").pack(anchor="w")
-        self.qr_canvas = tk.Label(left, bg="#FFFFFF", width=220, height=220)
-        self.qr_canvas.pack(pady=(18, 18))
+        self.qr_canvas = tk.Label(left, bg="#FFFFFF", width=150, height=150)
+        self.qr_canvas.pack(pady=(12, 12))
 
         url_row = tk.Frame(left, bg=COLORS["base"], highlightbackground=COLORS["border"], highlightthickness=1)
         url_row.pack(fill="x")
@@ -111,10 +111,10 @@ class VobeDashboard:
         self.open_btn.pack(side="right", padx=10)
 
         pair_box = tk.Frame(left, bg="#171E22", highlightbackground=COLORS["cyan"], highlightthickness=1)
-        pair_box.pack(fill="x", pady=(14, 14))
-        tk.Label(pair_box, text="6 位配对码（鉴权用）", bg="#171E22", fg=COLORS["text_secondary"], font=("Segoe UI", 10)).pack(pady=(12, 4))
-        self.pair_label = tk.Label(pair_box, text="------", bg="#171E22", fg=COLORS["cyan"], font=("Consolas", 30, "bold"))
-        self.pair_label.pack(pady=(0, 12))
+        pair_box.pack(fill="x", pady=(12, 12))
+        tk.Label(pair_box, text="6 位配对码（鉴权用）", bg="#171E22", fg=COLORS["text_secondary"], font=("Segoe UI", 10)).pack(pady=(10, 4))
+        self.pair_label = tk.Label(pair_box, text="------", bg="#171E22", fg=COLORS["cyan"], font=("Consolas", 24, "bold"))
+        self.pair_label.pack(pady=(0, 10))
 
         self.nic_label = tk.Label(left, text="当前网卡：--", bg=COLORS["surface"], fg=COLORS["text_secondary"], font=("Consolas", 10))
         self.nic_label.pack(anchor="w")
@@ -123,17 +123,17 @@ class VobeDashboard:
         right.grid(row=0, column=1, sticky="nsew")
         right.rowconfigure(1, weight=1)
 
-        ttk.Label(right, text="实时链路监控", style="Title.TLabel").pack(anchor="w", padx=20, pady=(20, 12))
+        ttk.Label(right, text="实时链路监控", style="Title.TLabel").pack(anchor="w", padx=16, pady=(16, 10))
         metrics = tk.Frame(right, bg=COLORS["surface"])
-        metrics.pack(fill="x", padx=20)
+        metrics.pack(fill="x", padx=16)
         metrics.columnconfigure((0, 1, 2), weight=1, uniform="metric")
 
         self.conn_value = self._metric_card(metrics, 0, "手机端连接状态")
         self.audio_value = self._metric_card(metrics, 1, "音频上行状态")
         self.last_value = self._metric_card(metrics, 2, "最近键鼠指令")
 
-        config_card = ttk.Frame(right, style="Card.TFrame", padding=20)
-        config_card.pack(fill="x", padx=20, pady=20)
+        config_card = ttk.Frame(right, style="Card.TFrame", padding=16)
+        config_card.pack(fill="x", padx=16, pady=16)
         ttk.Label(config_card, text="快捷配置（config.json）", style="Title.TLabel").pack(anchor="w", pady=(0, 12))
         config_grid = tk.Frame(config_card, bg=COLORS["surface"])
         config_grid.pack(fill="x")
@@ -150,11 +150,11 @@ class VobeDashboard:
         self.log_text.configure(state="disabled")
 
     def _metric_card(self, parent: tk.Frame, col: int, title: str) -> tk.Label:
-        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"], highlightthickness=1, padx=16, pady=16)
-        card.grid(row=0, column=col, sticky="nsew", padx=(0, 12) if col < 2 else 0)
+        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"], highlightthickness=1, padx=12, pady=12)
+        card.grid(row=0, column=col, sticky="nsew", padx=(0, 10) if col < 2 else 0)
         tk.Label(card, text=title, bg=COLORS["base"], fg=COLORS["text_secondary"], font=("Segoe UI", 10)).pack(anchor="w")
-        value = tk.Label(card, text="—", bg=COLORS["base"], fg=COLORS["text"], font=("Segoe UI", 14, "bold"))
-        value.pack(anchor="w", pady=(8, 0))
+        value = tk.Label(card, text="—", bg=COLORS["base"], fg=COLORS["text"], font=("Segoe UI", 13, "bold"))
+        value.pack(anchor="w", pady=(6, 0))
         sub = tk.Label(card, text="", bg=COLORS["base"], fg=COLORS["text_secondary"], font=("Consolas", 9))
         sub.pack(anchor="w", pady=(6, 0))
         self._set_sub(card, sub)
@@ -165,8 +165,8 @@ class VobeDashboard:
         card.sub_label = sub  # type: ignore[attr-defined]
 
     def _config_row(self, parent: tk.Frame, row: int, col: int, label: str, sub: str) -> tk.Label:
-        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"], highlightthickness=1, padx=16, pady=14)
-        card.grid(row=row, column=col, sticky="nsew", pady=(0, 12) if row == 0 else 0, padx=(0, 12) if col == 0 else 0)
+        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"], highlightthickness=1, padx=12, pady=10)
+        card.grid(row=row, column=col, sticky="nsew", pady=(0, 10) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
         tk.Label(card, text=label, bg=COLORS["base"], fg=COLORS["text"], font=("Segoe UI", 11)).pack(anchor="w")
         tk.Label(card, text=sub, bg=COLORS["base"], fg=COLORS["text_secondary"], font=("Segoe UI", 9)).pack(anchor="w", pady=(2, 0))
         value = tk.Label(card, text="--", bg=COLORS["base"], fg=COLORS["cyan"], font=("Consolas", 11, "bold"))
@@ -253,12 +253,12 @@ class VobeDashboard:
         self._render_qrcode(url)
 
     def _render_qrcode(self, url: str) -> None:
-        qr = qrcode.QRCode(border=2, box_size=6)
+        qr = qrcode.QRCode(border=2, box_size=5)
         qr.add_data(url)
         qr.make(fit=True)
         img = qr.make_image(fill_color="#111827", back_color="#FFFFFF").convert("RGB")
-        self._qr_image = ImageTk.PhotoImage(img.resize((180, 180)))
-        self.qr_canvas.configure(image=self._qr_image, width=180, height=180)
+        self._qr_image = ImageTk.PhotoImage(img.resize((140, 140)))
+        self.qr_canvas.configure(image=self._qr_image, width=150, height=150)
 
     def copy_url(self) -> None:
         self.root.clipboard_clear()
