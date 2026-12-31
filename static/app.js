@@ -76,10 +76,16 @@
   }
 
   function detectMicPermission() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      micPermission.textContent = 'HTTP 受限';
+    if (!window.isSecureContext) {
+      micPermission.textContent = '非安全上下文';
       micBtn.classList.add('error');
       micLabel.textContent = 'HTTP 下无法录音';
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      micPermission.textContent = '不支持';
+      micBtn.classList.add('error');
+      micLabel.textContent = '浏览器不支持录音';
       return;
     }
     micPermission.textContent = '可用';
@@ -163,7 +169,7 @@
   }
 
   function isMicAvailable() {
-    return navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
+    return window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
   }
 
   function flushMove() {

@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import queue
+import ssl
 import threading
 import time
 import tkinter as tk
@@ -19,7 +20,6 @@ from typing import Any
 
 import qrcode
 from aiohttp import ClientSession
-
 from . import config
 from .server import create_app
 
@@ -245,16 +245,26 @@ class VobeDashboard:
 
         self._runner = web.AppRunner(app)
         await self._runner.setup()
-        self._site = web.TCPSite(self._runner, self.cfg["host"], self.cfg["port"])
+        ssl_ctx = None
+        server = getattr(app, "_vobe_server", None)
+        if server is not None:
+            cert = server._ensure_cert()
+            if cert is not None:
+                ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ssl_ctx.load_cert_chain(cert[0], cert[1])
+        self._site = web.TCPSite(
+            self._runner, self.cfg["host"], self.cfg["port"], ssl_context=ssl_ctx
+        )
         await self._site.start()
 
     async def _collect_status_loop(self) -> None:
-        url = f"http://127.0.0.1:{self.cfg['port']}/api/status"
+        scheme = "http"
+        url = f"{scheme}://127.0.0.1:{self.cfg['port']}/api/status"
         self.append_log(f"开始采集状态：{url}")
         async with ClientSession() as session:
             while not self._stop_event.is_set():
                 try:
-                    async with session.get(url, timeout=3) as resp:
+                    async with session.get(url, timeout=3, ssl=False) as resp:
                         data = await resp.json()
                     if not self._status_queue.full():
                         self._status_queue.put_nowait(data)

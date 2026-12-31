@@ -6,7 +6,11 @@ import asyncio
 import json
 import logging
 import socket
+import ssl
+import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web, WSMsgType
@@ -33,6 +37,65 @@ class VobeServer:
         self._last_instruction = "—"
         self._last_instruction_time = ""
         self._connect_started_at: float | None = None
+        self._https_enabled = bool(cfg.get("security", {}).get("https_enabled", True))
+
+    def _base_url(self) -> str:
+        scheme = "https" if self._https_enabled else "http"
+        return f"{scheme}://{self._lan_ip()}:{self.cfg['port']}/"
+
+    def _ensure_cert(self) -> tuple[Path, Path] | None:
+        if not self._https_enabled:
+            return None
+        cert_host = str(self.cfg.get("security", {}).get("cert_host", "vobe.local"))
+        crt = config.CERT_DIR / "vobe.crt"
+        key = config.CERT_DIR / "vobe.key"
+        if crt.exists() and key.exists():
+            return crt, key
+        try:
+            self.logger.info("生成本地自签名 HTTPS 证书: %s", cert_host)
+            subprocess.run(
+                [
+                    sys.executable, "-m", "pip", "show", "cryptography"
+                ],
+                check=False, capture_output=True,
+            )
+            from cryptography import x509
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import rsa
+            from cryptography.x509.oid import NameOID
+            import datetime
+            import ipaddress
+
+            private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            subject = issuer = x509.Name([
+                x509.NameAttribute(NameOID.COMMON_NAME, cert_host),
+            ])
+            now = datetime.datetime.utcnow()
+            cert = (
+                x509.CertificateBuilder()
+                .subject_name(subject)
+                .issuer_name(issuer)
+                .public_key(private_key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(days=1))
+                .not_valid_after(now + datetime.timedelta(days=3650))
+                .add_extension(x509.SubjectAlternativeName([
+                    x509.DNSName(cert_host),
+                    x509.IPAddress(ipaddress.ip_address(self._lan_ip())),
+                ]), critical=False)
+                .sign(private_key, hashes.SHA256())
+            )
+            key.write_bytes(private_key.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.PKCS8,
+                encryption_algorithm=serialization.NoEncryption(),
+            ))
+            crt.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+            return crt, key
+        except Exception as exc:
+            self.logger.warning("自签名证书生成失败，回退 HTTP: %s", exc)
+            self._https_enabled = False
+            return None
 
     async def _send(self, ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
         await ws.send_str(json.dumps(payload, ensure_ascii=False))
@@ -201,12 +264,12 @@ class VobeServer:
             "last_instruction_time": self._last_instruction_time,
             "session_uptime": uptime,
             "lan_ip": self._lan_ip(),
+            "https_enabled": self._https_enabled,
         }
         return web.json_response(payload)
 
     async def qrcode_handler(self, request: web.Request) -> web.Response:
-        ip = self._lan_ip()
-        url = f"http://{ip}:{self.cfg['port']}/"
+        url = self._base_url()
         qr = qrcode.QRCode(border=2, box_size=8)
         qr.add_data(url)
         qr.make(fit=True)
@@ -242,4 +305,7 @@ class VobeServer:
 
 
 def create_app(cfg: dict, logger: logging.Logger) -> web.Application:
-    return VobeServer(cfg, logger).build_app()
+    server = VobeServer(cfg, logger)
+    app = server.build_app()
+    app["_vobe_server"] = server
+    return app

@@ -11,6 +11,7 @@ env/
 # 运行产物
 logs/
 recordings/
+certs/
 *.webm
 *.mp4
 *.wav

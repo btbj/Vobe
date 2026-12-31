@@ -18,6 +18,7 @@ else:
 CONFIG_PATH = BASE_DIR / "config.json"
 LOG_DIR = BASE_DIR / "logs"
 RECORDING_DIR = BASE_DIR / "recordings"
+CERT_DIR = BASE_DIR / "certs"
 
 if getattr(sys, "frozen", False):
     _MEI = Path(getattr(sys, "_MEIPASS", BASE_DIR))
@@ -30,6 +31,7 @@ DEFAULT_CONFIG = {
     "port": 8080,
     "pair_code": "000000",
     "web": {"title": "VOBE"},
+    "security": {"https_enabled": True, "cert_host": "vobe.local"},
     "audio": {
         "format": "webm_opus",
         "sample_rate": 16000,
@@ -90,3 +92,4 @@ def save_config(cfg: dict) -> None:
 def ensure_dirs() -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     RECORDING_DIR.mkdir(parents=True, exist_ok=True)
+    CERT_DIR.mkdir(parents=True, exist_ok=True)
