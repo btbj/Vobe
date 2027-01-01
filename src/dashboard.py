@@ -90,6 +90,8 @@ class VobeDashboard:
         self._log_queue: queue.Queue[str] = queue.Queue(maxsize=1000)
         self._tray: Any = None
         self._tray_thread: threading.Thread | None = None
+        # 主界面当前是否处于可见状态（供托盘右键菜单在“隐藏主界面/显示主界面”之间切换）
+        self._main_window_visible = True
         self._quitting = False
         self._icon_photo: Any = None
         _server = server_of(bootstrap_app)
@@ -154,8 +156,16 @@ class VobeDashboard:
         except Exception as exc:
             self.append_log(f"窗口图标加载失败: {exc}")
 
+    def _tray_toggle_text(self, item: Any = None) -> str:
+        """托盘菜单文本随主界面显隐状态动态变化（右键打开前由 update_menu 刷新）。"""
+        return "隐藏主界面" if self._main_window_visible else "显示主界面"
+
+    def _tray_toggle_action(self, icon: Any = None, item: Any = None) -> None:
+        # 托盘线程只投递事件，真正的 Tk 显示/隐藏动作在主线程执行。
+        self._ui_events.put("toggle")
+
     def _start_tray(self) -> None:
-        """启动系统托盘图标：左键/双击显示主界面，右键菜单显示主界面/退出程序。"""
+        """启动系统托盘图标：左键/双击切换主界面显隐，右键菜单按状态显示“隐藏/显示主界面”。"""
         if sys.platform == "darwin":
             # pystray 的 macOS 后端要求在主线程运行事件循环，与 Tk mainloop 冲突，
             # 暂不启用托盘：关闭窗口即退出程序，功能不受影响。
@@ -181,8 +191,8 @@ class VobeDashboard:
         try:
             menu = pystray.Menu(
                 pystray.MenuItem(
-                    "显示主界面",
-                    lambda icon, item: self._ui_events.put("show"),
+                    self._tray_toggle_text,
+                    self._tray_toggle_action,
                     default=True,
                 ),
                 pystray.MenuItem("退出程序", lambda icon, item: self._ui_events.put("quit")),
@@ -202,6 +212,27 @@ class VobeDashboard:
         except Exception:
             pass
 
+    def _set_main_window_visible(self, visible: bool) -> None:
+        """记录显隐状态并刷新托盘菜单文本（仅在状态变化时调用 update_menu）。"""
+        visible = bool(visible)
+        if self._main_window_visible == visible:
+            return
+        self._main_window_visible = visible
+        tray = self._tray
+        if tray is not None:
+            try:
+                tray.update_menu()
+            except Exception:
+                pass
+
+    def _refresh_window_visibility(self) -> None:
+        """在主线程根据 Tk 窗口实际状态同步显隐标记，兼容标题栏最小化/还原。"""
+        try:
+            state = self.root.state()
+        except Exception:
+            return
+        self._set_main_window_visible(state not in ("withdrawn", "iconic"))
+
     def show_window(self) -> None:
         """把主窗口从最小化/托盘状态调回前台。"""
         try:
@@ -213,20 +244,34 @@ class VobeDashboard:
             self.root.focus_force()
         except Exception:
             pass
+        self._set_main_window_visible(True)
 
-    def hide_to_tray(self) -> None:
-        """关闭窗口时最小化到系统托盘而不是退出服务。"""
-        if self._tray is None:
-            self.quit_app()
+    def hide_main_window(self) -> None:
+        """顶部“隐藏主界面”按钮：存在托盘时收起窗口，无托盘时最小化为图标避免无法找回。"""
+        if self._quitting:
+            return
+        if self._tray is not None:
+            try:
+                self.root.withdraw()
+            except Exception:
+                pass
+            self._set_main_window_visible(False)
+            self.append_log("主界面已隐藏至系统托盘，服务保持运行")
+            try:
+                self._tray.notify("VOBE 仍在后台运行，可从系统托盘重新打开主界面。", "VOBE")
+            except Exception:
+                pass
             return
         try:
-            self.root.withdraw()
+            self.root.iconify()
         except Exception:
             pass
-        try:
-            self._tray.notify("VOBE 仍在后台运行，可从系统托盘重新打开主界面。", "VOBE")
-        except Exception:
-            pass
+        self._set_main_window_visible(False)
+        self.append_log("当前环境未启用系统托盘，主界面已最小化到任务栏")
+
+    def hide_to_tray(self) -> None:
+        """兼容旧调用：隐藏主界面（不退出服务）。"""
+        self.hide_main_window()
 
     def _drain_ui_events(self) -> None:
         """主线程消费托盘菜单事件与后台线程日志（不能跨线程直接操作 Tk）。"""
@@ -243,11 +288,23 @@ class VobeDashboard:
                 action = self._ui_events.get_nowait()
                 if action == "show":
                     self.show_window()
+                elif action == "hide":
+                    self.hide_main_window()
+                elif action == "toggle":
+                    try:
+                        shown = self.root.state() not in ("withdrawn", "iconic")
+                    except Exception:
+                        shown = self._main_window_visible
+                    if shown:
+                        self.hide_main_window()
+                    else:
+                        self.show_window()
                 elif action == "quit":
                     self.quit_app()
                     return
         except queue.Empty:
             pass
+        self._refresh_window_visibility()
         self.root.after(150, self._drain_ui_events)
 
     def _poll_show_event(self) -> None:
@@ -313,6 +370,12 @@ class VobeDashboard:
 
         tk.Label(meta, text=APP_VERSION, bg=COLORS["topbar"], fg=COLORS["text_secondary"],
                  font=(FONT_MONO, 10)).pack(side="right", padx=14)
+
+        self.hide_btn = self._icon_button(
+            meta, "隐藏主界面", "eye-off", self.hide_main_window,
+            fg=COLORS["text"], bg=COLORS["hover"], size=12,
+        )
+        self.hide_btn.pack(side="right", padx=(0, 12), pady=10)
 
     def _build_left_card(self, body: tk.Frame) -> None:
         left = Card(body, "扫码连接入口", icon="qr-code")
@@ -1762,8 +1825,9 @@ class VobeDashboard:
         self.log_text.configure(state="disabled")
 
     def on_close(self) -> None:
-        # 点击窗口关闭按钮：最小化到系统托盘，服务保持运行；退出请用托盘菜单「退出程序」。
-        self.hide_to_tray()
+        # 窗口关闭按钮固定为退出程序（含托盘退出），不再最小化到托盘；
+        # 仅隐藏主界面请用顶部「隐藏主界面」按钮或托盘右键菜单。
+        self.quit_app()
 
     def quit_app(self) -> None:
         if self._quitting:
@@ -1792,7 +1856,7 @@ class VobeDashboard:
         self.start_server()
         self._start_tray()
         if self._tray is not None:
-            self.append_log("系统托盘图标已启用，关闭窗口将最小化到托盘")
+            self.append_log("系统托盘图标已启用，关闭窗口将退出程序；可用顶部「隐藏主界面」或托盘菜单切换显隐")
         self.append_log("VOBE 服务与看板已启动，等待手机扫码连接。")
         self.root.after(800, self.poll_status)
         self.root.after(150, self._drain_ui_events)

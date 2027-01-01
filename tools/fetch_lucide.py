@@ -32,7 +32,7 @@ ICON_NAMES = [
     "activity", "audio-lines", "hard-drive-download", "scroll-text",
     "list-checks", "circle", "chevron-down", "chevron-right", "chevron-up",
     "x", "triangle-alert", "info", "wifi", "rotate-ccw", "download",
-    "trash-2", "circle-check", "circle-alert", "gauge", "mouse",
+    "trash-2", "circle-check", "circle-alert", "gauge", "mouse", "eye-off",
 ]
 
 
