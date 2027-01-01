@@ -105,6 +105,8 @@ class VobeDashboard:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_event = threading.Event()
         self._qr_matrix: list[list[bool]] = []
+        self._qr_redraw_job: str | None = None
+        self._qr_last_size: tuple[int, int] = (0, 0)
 
         self._build_styles()
         self._build_layout()
@@ -284,11 +286,13 @@ class VobeDashboard:
         left = Card(body, "扫码连接入口", icon="qr-code")
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
 
+        # 二维码白底容器随左侧卡片剩余空间自适应伸缩，QR 在容器内居中并按整数模块栅格绘制。
         qr_frame = tk.Frame(left.body, bg="#FFFFFF", highlightthickness=0)
-        qr_frame.pack(pady=(0, 14), anchor="n")
+        qr_frame.pack(fill="both", expand=True, pady=(0, 14))
         self.qr_canvas = tk.Canvas(qr_frame, width=200, height=200, bg="#FFFFFF",
-                                   highlightthickness=0)
-        self.qr_canvas.pack(padx=8, pady=8)
+                                   highlightthickness=0, bd=0)
+        self.qr_canvas.pack(fill="both", expand=True, padx=8, pady=8)
+        self.qr_canvas.bind("<Configure>", self._on_qr_configure)
 
         url_row = tk.Frame(left.body, bg=COLORS["panel"], highlightbackground=COLORS["border"],
                            highlightthickness=1)
@@ -907,22 +911,61 @@ class VobeDashboard:
             qr = qrcode.QRCode(border=2)
             qr.add_data(url)
             qr.make(fit=True)
-            matrix = qr.modules
-            self.qr_canvas.delete("all")
-            self.qr_canvas.configure(width=200, height=200, bg="#FFFFFF")
-            size = len(matrix)
-            cell = 200 / (size + 4)
-            dark = "#111827"
-            for row, line in enumerate(matrix):
-                for col, on in enumerate(line):
-                    if on:
-                        x0 = (col + 2) * cell
-                        y0 = (row + 2) * cell
-                        self.qr_canvas.create_rectangle(
-                            x0, y0, x0 + cell, y0 + cell, fill=dark, outline=dark)
+            self._qr_matrix = [list(line) for line in qr.modules]
+            self._draw_qrcode()
             self.append_log(f"二维码已生成: {url}")
         except Exception as exc:
             self.append_log(f"二维码生成失败: {exc}")
+
+    def _on_qr_configure(self, event: Any) -> None:
+        """画布尺寸变化（窗口缩放/首次布局）时防抖重绘二维码。"""
+        if not self._qr_matrix:
+            return
+        size = (int(event.width), int(event.height))
+        if size == self._qr_last_size:
+            return
+        if self._qr_redraw_job is not None:
+            try:
+                self.root.after_cancel(self._qr_redraw_job)
+            except Exception:
+                pass
+        self._qr_redraw_job = self.root.after(60, self._draw_qrcode)
+
+    def _draw_qrcode(self) -> None:
+        """按画布实际可用空间自适应绘制二维码。
+
+        - 取 min(宽, 高) 作为正方形边长上限，四周保留 6px 安全边距；
+        - 每个模块用整数像素（cell = 可用边长 // 总模块数），避免半像素模糊；
+        总模块数包含 qrcode 的 2 模块静区（border=2），保证扫码枪/相机可识别。
+        """
+        self._qr_redraw_job = None
+        matrix = self._qr_matrix
+        if not matrix:
+            return
+        self.qr_canvas.delete("all")
+        width = self.qr_canvas.winfo_width()
+        height = self.qr_canvas.winfo_height()
+        if width <= 1 or height <= 1:
+            width = height = 200
+        self._qr_last_size = (width, height)
+        n = len(matrix)
+        total = n + 4  # 含上下左右各 2 模块静区
+        margin = 6
+        avail = max(total, min(width, height) - margin * 2)
+        cell = max(1, int(avail) // total)
+        qr_px = cell * total
+        origin_x = (width - qr_px) // 2
+        origin_y = (height - qr_px) // 2
+        dark = "#111827"
+        offset = origin_x + 2 * cell
+        top = origin_y + 2 * cell
+        for row, line in enumerate(matrix):
+            y0 = top + row * cell
+            for col, on in enumerate(line):
+                if on:
+                    x0 = offset + col * cell
+                    self.qr_canvas.create_rectangle(
+                        x0, y0, x0 + cell, y0 + cell, fill=dark, outline=dark)
 
     def copy_url(self) -> None:
         self.root.clipboard_clear()
