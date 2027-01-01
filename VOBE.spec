@@ -10,6 +10,7 @@ hiddenimports = [
     'pystray',
     'PIL',
     'PIL.Image',
+    'PIL.ImageTk',
     'aiohttp',
     'qrcode',
     'qrcode.image.pil',

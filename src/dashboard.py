@@ -21,7 +21,9 @@ from typing import Any
 
 import qrcode
 from aiohttp import ClientSession
+from PIL import ImageTk
 from . import config
+from . import icons as icon_set
 from . import single_instance
 from .core.platform.base import parse_combo
 from .core.platform.factory import default_wechat_hotkey
@@ -375,9 +377,10 @@ class VobeDashboard:
         row.pack(fill="x")
         left = tk.Frame(row, bg=COLORS["base"])
         left.pack(side="left", fill="x", expand=True, padx=12, pady=12)
-        self.driver_icon = tk.Label(left, text="🎧", bg=COLORS["base"], fg=COLORS["text_secondary"],
-                                    font=(FONT_SANS, 16))
+        self.driver_icon = tk.Label(left, bg=COLORS["base"])
         self.driver_icon.pack(side="left", padx=(0, 12))
+        self._driver_icon_photo = self._render_icon_photo("headphones", 20, COLORS["text_secondary"])
+        self.driver_icon.configure(image=self._driver_icon_photo)
         col = tk.Frame(left, bg=COLORS["base"])
         col.pack(side="left", fill="x")
         self.driver_name_label = tk.Label(col, text="—", bg=COLORS["base"], fg=COLORS["text"],
@@ -973,32 +976,32 @@ class VobeDashboard:
         add("startup", "服务启动", "error" if startup_error else "ok",
             "启动异常" if startup_error else "运行中",
             startup_error or "服务线程已拉起，入口标记齐全；异常时展开日志查看堆栈。",
-            ["windows", "macos", "linux"], "⚙️")
+            ["windows", "macos", "linux"], "gear")
 
         add("single_instance", "单实例锁", "ok", "唯一实例",
             "第二实例启动时只唤醒首实例并退出，不会重复驻留进程。",
-            ["windows", "macos", "linux"], "🔒")
+            ["windows", "macos", "linux"], "lock")
 
         frozen = bool(getattr(sys, "frozen", False))
         add("runtime", "运行形态", "info", "打包运行" if frozen else "源码运行",
             "打包后界面/资源异常时核对 _MEIPASS 内静态资源与隐藏导入。",
-            ["windows", "macos", "linux"], "📦")
+            ["windows", "macos", "linux"], "box")
 
         host = str(st.get("host") or "0.0.0.0")
         port = st.get("port", self.cfg["port"])
         add("listen", "端口监听", "ok" if st else "warn", f"{host}:{port}",
             "host:port 绑定成功；红态多为端口被占用或无权限绑定，可在 config.json 更换端口。",
-            ["windows", "macos", "linux"], "🔌")
+            ["windows", "macos", "linux"], "plug")
 
         connected = int(st.get("connected", 0) or 0)
         add("ws", "WebSocket 连接", "ok" if connected > 0 else "off",
             f"{connected} 台已连接" if connected > 0 else "待机",
             "已鉴权并保持连接；灰态为待机，红态为鉴权失败或反复断连，核对配对码、同一 Wi-Fi 与防火墙。",
-            ["windows", "macos", "linux"], "🔗")
+            ["windows", "macos", "linux"], "link")
 
         add("pair", "配对码", "info", str(st.get("pair_code", "------")),
             "扫码失败时手动输入该 6 位码完成鉴权。",
-            ["windows", "macos", "linux"], "🔑")
+            ["windows", "macos", "linux"], "key")
 
         if not discovery.get("enabled"):
             disc_state, disc_value = "off", "未启用"
@@ -1008,7 +1011,7 @@ class VobeDashboard:
             disc_state, disc_value = "warn", "开启但广播异常"
         add("discovery", "UDP 发现", disc_state, disc_value,
             "开启后在局域网周期广播服务信息；灰态为未启用，黄态为开启但广播异常。",
-            ["windows", "macos", "linux"], "📡")
+            ["windows", "macos", "linux"], "broadcast")
 
         cert_error = str(st.get("cert_error") or "").strip()
         cert_pair = st.get("cert_pair")
@@ -1022,7 +1025,7 @@ class VobeDashboard:
             cert_state, cert_value = "off", "未启用 HTTPS"
         add("cert", "自签证书", cert_state, cert_value,
             cert_error or "检查 certs 目录下证书与私钥是否生成；红态多为目录不可写或 cryptography 依赖未入包。",
-            ["windows", "macos", "linux"], "📜")
+            ["windows", "macos", "linux"], "certificate")
 
         if cert_pair and not st.get("tls_bound"):
             tls_state, tls_value = "error", "TLS 未绑定"
@@ -1034,13 +1037,13 @@ class VobeDashboard:
             tls_state, tls_value = "off", "未启用 TLS"
         add("tls", "TLS 绑定", tls_state, tls_value,
             "SSL 上下文需绑定到监听站点；红态常见 WRONG_VERSION_NUMBER / 协议错配。",
-            ["windows", "macos", "linux"], "🔒")
+            ["windows", "macos", "linux"], "lock")
 
         scheme = "https" if https else "http"
         add("scheme", "协议一致", "ok" if st.get("https_enabled") == https else "warn",
             f"{scheme.upper()} 一致",
             "看板二维码、下方地址与实际服务协议一致；黄/红态为 http/https 错配，手机浏览器报 -107 时刷新重扫。",
-            ["windows", "macos", "linux"], "🧭")
+            ["windows", "macos", "linux"], "compass")
 
         if frames == 0:
             au_state, au_value = "off", "待机"
@@ -1050,7 +1053,7 @@ class VobeDashboard:
             au_state, au_value = "warn", f"电平为 0 · {frames} 分片"
         add("audio_up", "音频上行", au_state, au_value,
             "待机灰 / 采集中绿 / 电平长期为 0 黄 / 分片异常红；核对手机麦克风授权、MediaRecorder 编码与网络抖动。",
-            ["windows", "macos", "linux"], "🎙️")
+            ["windows", "macos", "linux"], "mic")
 
         if not rt.get("enabled"):
             rt_state, rt_value = "off", "已关闭"
@@ -1062,13 +1065,13 @@ class VobeDashboard:
             rt_state, rt_value = "warn", "部分缺失"
         add("rt_output", "实时输出", rt_state, rt_value,
             "解码后写入虚拟声卡播放端；灰态为已关闭，黄态部分缺失，红态解码器或输出设备不可用，联动本地驱动卡片核对。",
-            ["windows", "macos", "linux"], "🔊")
+            ["windows", "macos", "linux"], "speaker")
 
         save_enabled = bool(audio.get("save_enabled"))
         add("record", "录音落盘", "ok" if save_enabled else "off",
             "已开启" if save_enabled else "已关闭",
             "检查落盘开关与 recordings 目录可写；红态为目录不可写或磁盘空间不足，落盘失败不影响控制链路。",
-            ["windows", "macos", "linux"], "💾")
+            ["windows", "macos", "linux"], "save")
 
         if not default_input.get("enabled"):
             mic_state, mic_value = "off", "未启用"
@@ -1078,7 +1081,7 @@ class VobeDashboard:
             mic_state, mic_value = "warn", "待切换"
         add("mic_switch", "麦克风切换", mic_state, mic_value,
             str(default_input.get("message") or "配对后切换、断开/退出恢复；macOS 依赖 SwitchAudioSource，Linux 依赖 pactl。"),
-            ["windows", "macos", "linux"], "🎚️")
+            ["windows", "macos", "linux"], "slider")
 
         if platform == "windows":
             perm_state, perm_value, perm_detail = "off", "不适用", "Windows 注入无需额外辅助功能授权。"
@@ -1089,7 +1092,7 @@ class VobeDashboard:
             perm_state, perm_value = "error", "权限未就绪"
             perm_detail = str(permission.get("message") or "平台注入权限自检未通过。")
         add("permission", "平台权限", perm_state, perm_value, perm_detail,
-            ["windows", "macos", "linux"], "🛡️")
+            ["windows", "macos", "linux"], "shield")
 
         dstate = str(driver.get("state") or "missing")
         dmap = {"ready": "ok", "partial": "warn", "missing": "error", "unsupported": "off"}
@@ -1097,12 +1100,12 @@ class VobeDashboard:
         add("driver", "本地驱动", dmap.get(dstate, "missing"),
             f"{driver.get('name') or '—'} · {dlabel.get(dstate, dstate)}",
             str(driver.get("message") or "镜像本地驱动卡片状态；点击聚焦驱动卡片查看下载或命令引导。"),
-            ["windows", "macos", "linux"], "🎧", action="focus:driver")
+            ["windows", "macos", "linux"], "headphones", action="focus:driver")
 
         last = str(st.get("last_instruction") or "—")
         add("last_cmd", "最近指令", "info", last,
             "最近一条键鼠指令与注入结果；注入失败时标红，可核对键码与平台权限。",
-            ["windows", "macos", "linux"], "⌨️")
+            ["windows", "macos", "linux"], "keyboard")
 
         items.extend(self._platform_extra_diagnostics(platform, permission, default_input, driver))
         return items
@@ -1119,13 +1122,13 @@ class VobeDashboard:
             if "检测失败" in msg or "OSError" in msg or "框架" in msg:
                 extra.append({"id": "macos_framework", "label": "系统框架加载", "state": "error",
                               "value": "框架加载失败", "detail": msg, "platforms": ["macos"],
-                              "icon": "🧩", "action": "none"})
+                              "icon": "puzzle", "action": "none"})
             cli_missing = "SwitchAudioSource" in mic_msg
             extra.append({"id": "macos_cli", "label": "音频 CLI",
                            "state": "warn" if cli_missing else ("off" if not default_input.get("enabled") else "ok"),
                            "value": "SwitchAudioSource 缺失" if cli_missing else "SwitchAudioSource 可用",
                            "detail": mic_msg or "brew install switchaudio-osx；缺失时仅提示，不阻断服务与落盘。",
-                           "platforms": ["macos"], "icon": "🎚️", "action": "none"})
+                           "platforms": ["macos"], "icon": "slider", "action": "none"})
         elif platform == "linux":
             wayland = "Wayland" in msg or "wayland" in msg
             lib_missing = any(k in msg for k in ("找不到", "not found", "OSError", "CDLL", "加载失败", "libX"))
@@ -1138,13 +1141,13 @@ class VobeDashboard:
                 inject_state, inject_value, inject_detail = "ok", "X11 XTest 就绪", msg or "X11 会话内注入可用。"
             extra.append({"id": "linux_inject", "label": "X11 注入", "state": inject_state,
                            "value": inject_value, "detail": inject_detail, "platforms": ["linux"],
-                           "icon": "🖱️", "action": "none"})
+                           "icon": "mouse", "action": "none"})
             pactl_missing = "pactl" in mic_msg
             extra.append({"id": "linux_pactl", "label": "音频 CLI",
                           "state": "warn" if pactl_missing else ("off" if not default_input.get("enabled") else "ok"),
                           "value": "pactl 缺失" if pactl_missing else "pactl 可用",
                           "detail": mic_msg or "安装 pulseaudio-utils 或 pipewire-pulse；缺失时仅提示。",
-                          "platforms": ["linux"], "icon": "🎚️", "action": "none"})
+                          "platforms": ["linux"], "icon": "slider", "action": "none"})
         return extra
 
     def _render_strip(self, items: list[dict[str, Any]]) -> None:
@@ -1179,6 +1182,11 @@ class VobeDashboard:
         for c in range(cols):
             self._strip_grid.columnconfigure(c, weight=1)
 
+    def _render_icon_photo(self, key: str, size: int, color: str) -> ImageTk.PhotoImage:
+        """渲染统一扁平图标为 Tkinter 可用的位图。"""
+        image = icon_set.render_pillow(key, size=size, color=color)
+        return ImageTk.PhotoImage(image)
+
     def _create_pill(self, item: dict[str, Any]) -> dict[str, Any]:
         frame = tk.Frame(self._strip_grid, bg=COLORS["surface"],
                          highlightbackground=COLORS["border"], highlightthickness=1,
@@ -1190,6 +1198,8 @@ class VobeDashboard:
         tag.pack(side="right")
         dot = tk.Label(top, text="●", bg=COLORS["surface"], font=(FONT_SANS, 10))
         dot.pack(side="right", padx=(0, 6))
+        icon = tk.Label(top, bg=COLORS["surface"])
+        icon.pack(side="left", padx=(0, 6))
         name = tk.Label(top, text="", bg=COLORS["surface"], fg=COLORS["text"],
                         font=(FONT_SANS, 10, "bold"))
         name.pack(side="left")
@@ -1197,18 +1207,21 @@ class VobeDashboard:
                          font=(FONT_MONO, 9), anchor="w", wraplength=200, justify="left")
         value.pack(fill="x", pady=(4, 0))
         refs: dict[str, Any] = {"frame": frame, "tag": tag, "dot": dot, "name": name,
+                                "icon": icon, "photo": None,
                                 "value": value, "detail": "", "action": item.get("action", "none")}
-        for widget in (frame, tag, name, value):
+        for widget in (frame, tag, name, value, icon):
             widget.bind("<Enter>", lambda _e, r=refs: self._show_tooltip(r))
             widget.bind("<Leave>", lambda _e, r=refs: self._hide_tooltip())
         if item.get("action") == "focus:driver":
-            for widget in (frame, tag, name, value):
+            for widget in (frame, tag, name, value, icon):
                 widget.bind("<Button-1>", lambda _e: self.append_log("聚焦本地驱动卡片"))
         return refs
 
     def _update_pill(self, pill: dict[str, Any], item: dict[str, Any], current_platform: str) -> None:
         color = self._DIAG_STATE_COLORS.get(item["state"], COLORS["text_disabled"])
-        pill["name"].configure(text=f"{item['icon']} {item['label']}")
+        pill["photo"] = self._render_icon_photo(item["icon"], 13, COLORS["text_secondary"])
+        pill["icon"].configure(image=pill["photo"])
+        pill["name"].configure(text=item["label"])
         pill["value"].configure(text=item["value"])
         pill["dot"].configure(fg=color)
         tags = [self._DIAG_PLATFORM_TAGS.get(p, p) for p in item["platforms"]]

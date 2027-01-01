@@ -15,7 +15,9 @@
         <span id="status-text">连接中...</span>
       </div>
       <span class="m-ip" id="server-addr">--</span>
-      <button class="m-icon-btn" id="settings-btn" title="设置" aria-label="设置">⚙</button>
+      <button class="m-icon-btn" id="settings-btn" title="设置" aria-label="设置">
+        <svg class="m-icon" aria-hidden="true"><use href="/static/icons.svg#i-gear"/></svg>
+      </button>
     </header>
 
     <section class="control-area">
@@ -36,7 +38,7 @@
     <section class="voice-area">
       <div class="level-meter" aria-hidden="true"><div class="level-bar" id="level-bar"></div></div>
       <button class="voice-btn" id="mic-btn" disabled>
-        <span class="mic-icon">🎤</span>
+        <span class="mic-icon"><svg class="m-icon" aria-hidden="true"><use href="/static/icons.svg#i-mic"/></svg></span>
         <span id="mic-label">连接后按住说话</span>
       </button>
       <div class="voice-sub" id="audio-info">WebM/Opus · 已传 0 分片</div>
