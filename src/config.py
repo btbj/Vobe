@@ -7,12 +7,28 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
 import sys
 from pathlib import Path
 
 from .core.platform.factory import default_audio_keywords
 
 _DEFAULT_INPUT_KEYWORD, _DEFAULT_OUTPUT_KEYWORD = default_audio_keywords()
+
+
+def generate_pair_code(exclude: str = "") -> str:
+    """生成一个 6 位数字配对码（100000-999999），避免旧版本固定的 000000。"""
+    old = str(exclude or "")
+    while True:
+        code = str(secrets.randbelow(900000) + 100000)
+        if code != old:
+            return code
+
+
+def _pair_code_ready(value: object) -> bool:
+    """合法配对码：6 位数字，且不是旧版本遗留的全零占位值。"""
+    code = str(value or "")
+    return len(code) == 6 and code.isdigit() and code != "000000"
 
 
 def _default_shortcuts() -> list[dict[str, str]]:
@@ -50,7 +66,7 @@ else:
 DEFAULT_CONFIG = {
     "host": "0.0.0.0",
     "port": 8080,
-    "pair_code": "000000",
+    "pair_code": "",
     "security": {
         "https_enabled": True,
         "cert_host": "vobe.local",
@@ -95,15 +111,28 @@ def _merge(base: dict, override: dict) -> dict:
 
 def load_config() -> dict:
     if not CONFIG_PATH.exists():
-        save_config(DEFAULT_CONFIG)
-        return json.loads(json.dumps(DEFAULT_CONFIG, ensure_ascii=False))
+        cfg = json.loads(json.dumps(DEFAULT_CONFIG, ensure_ascii=False))
+        cfg["pair_code"] = generate_pair_code()
+        save_config(cfg)
+        return cfg
     with CONFIG_PATH.open("r", encoding="utf-8") as f:
         user_cfg = json.load(f)
     merged = _merge(DEFAULT_CONFIG, user_cfg)
+    changed = False
+    # 首次启动（或旧版本遗留 000000 / 非法值）自动生成 6 位随机码并持久化。
+    if not _pair_code_ready(merged.get("pair_code")):
+        merged["pair_code"] = generate_pair_code(str(merged.get("pair_code") or ""))
+        changed = True
     # 旧版本地配置可能只保留 security.allowed_origins，导致 HTTPS 开关被清空。
     security = merged.setdefault("security", {})
-    security.setdefault("https_enabled", True)
-    security.setdefault("cert_host", "vobe.local")
+    if "https_enabled" not in security:
+        security["https_enabled"] = True
+        changed = True
+    if "cert_host" not in security:
+        security["cert_host"] = "vobe.local"
+        changed = True
+    if changed:
+        save_config(merged)
     return merged
 
 

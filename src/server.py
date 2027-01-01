@@ -209,7 +209,7 @@ class VobeServer:
         mtype = msg.get("type")
 
         if mtype == "auth":
-            ok = session.authenticate(msg.get("code", ""))
+            ok = session.authenticate(msg.get("code", ""), str(self.cfg.get("pair_code", "")))
             await self._send(ws, {"type": "auth_result", "ok": ok, "token": session.token if ok else ""})
             self.logger.info("配对%s", "成功" if ok else "失败")
             if ok:
@@ -361,6 +361,19 @@ class VobeServer:
         self._driver_at = 0.0
         self.logger.info("驱动卸载: ok=%s %s", ok, message)
         return ok, message
+
+    def rotate_pair_code(self) -> str:
+        """生成并保存新的 6 位配对码，立即对后续鉴权生效（已连接会话保持）。"""
+        old = str(self.cfg.get("pair_code", "") or "")
+        new_code = config.generate_pair_code(exclude=old)
+        self.cfg["pair_code"] = new_code
+        try:
+            config.save_config(self.cfg)
+        except Exception:
+            self.cfg["pair_code"] = old
+            raise
+        self.logger.info("配对码已更换（已连接会话保持，新连接需使用新配对码）")
+        return new_code
 
     def _discovery_info(self) -> dict[str, Any]:
         return {

@@ -14,8 +14,10 @@ class AuthSession:
         self.authenticated = False
         self.token = ""
 
-    def authenticate(self, code: str) -> bool:
-        ok = hmac.compare_digest(str(code or ""), self._pair_code)
+    def authenticate(self, code: str, expected_code: str | None = None) -> bool:
+        """校验配对码；传入 expected_code 时按服务端当前值实时比对，支持热更新。"""
+        expected = self._pair_code if expected_code is None else str(expected_code)
+        ok = hmac.compare_digest(str(code or ""), expected)
         if ok:
             self.authenticated = True
             self.token = secrets.token_hex(16)

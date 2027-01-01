@@ -205,7 +205,7 @@
 
     ws.onopen = () => {
       reconnectDelay = 1000;
-      ws.send(JSON.stringify({ type: 'auth', code: pairInput.value || status.pair_code || '000000' }));
+      ws.send(JSON.stringify({ type: 'auth', code: pairInput.value || status.pair_code || '' }));
     };
 
     ws.onmessage = (event) => {

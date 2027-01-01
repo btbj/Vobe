@@ -336,11 +336,15 @@ class VobeDashboard:
                             highlightthickness=1)
         pair_box.pack(fill="x", pady=(0, 12))
         pair_head = tk.Frame(pair_box, bg="#101B1F")
-        pair_head.pack(pady=(10, 4))
+        pair_head.pack(fill="x", padx=12, pady=(8, 2))
         pk = self._icon(pair_head, "key-round", 12, COLORS["text_secondary"], "#101B1F")
         pk.pack(side="left", padx=(0, 6))
         tk.Label(pair_head, text="6 位配对码 · 鉴权用", bg="#101B1F", fg=COLORS["text_secondary"],
                  font=(FONT_SANS, 10)).pack(side="left")
+        self.rotate_pair_btn = self._icon_button(
+            pair_head, "更换配对码", "refresh-cw", self.change_pair_code,
+            fg=COLORS["cyan"], bg=COLORS["hover"], size=11)
+        self.rotate_pair_btn.pack(side="right")
         self.pair_label = tk.Label(pair_box, text="------", bg="#101B1F", fg=COLORS["cyan"],
                                    font=(FONT_MONO, 24, "bold"))
         self.pair_label.pack(pady=(0, 10))
@@ -953,7 +957,15 @@ class VobeDashboard:
         scheme = "https" if self.status.get("https_enabled", True) else "http"
         url = f"{scheme}://{ip}:{port}"
         self.url_label.configure(text=url)
-        self.pair_label.configure(text=str(self.status.get("pair_code", "------")))
+        pair_code = str(self.status.get("pair_code", "------"))
+        override = getattr(self, "_pair_code_override", None)
+        if override:
+            # 刚点击“更换配对码”时，避免队列里迟到的旧状态快照把看板短暂刷回旧码。
+            if pair_code == override:
+                self._pair_code_override = None
+            else:
+                pair_code = override
+        self.pair_label.configure(text=pair_code)
         self.platform_label.configure(
             text=str(self.status.get("platform_display") or self.status.get("platform", "unknown"))
         )
@@ -1075,6 +1087,26 @@ class VobeDashboard:
         self.root.clipboard_append(self.url_label.cget("text"))
         self.copy_btn.configure(text="已复制")
         self.root.after(1200, lambda: self.copy_btn.configure(text="复制"))
+
+    def change_pair_code(self) -> None:
+        """热更新 6 位配对码：立即写回配置并对新连接生效，无需重启服务或看板。"""
+        old = str(self.cfg.get("pair_code", "") or "")
+        try:
+            if self._server is not None:
+                new_code = self._server.rotate_pair_code()
+            else:
+                new_code = config.generate_pair_code(exclude=old)
+                self.cfg["pair_code"] = new_code
+                config.save_config(self.cfg)
+        except Exception as exc:
+            self.append_log(f"更换配对码失败: {exc}")
+            return
+        self.cfg["pair_code"] = new_code
+        self._pair_code_override = new_code
+        if isinstance(self.status, dict):
+            self.status["pair_code"] = new_code
+        self.pair_label.configure(text=new_code)
+        self.append_log(f"配对码已更换为 {new_code}（新连接生效，已连接设备保持）")
 
     def open_url(self) -> None:
         webbrowser.open(self.url_label.cget("text"))
