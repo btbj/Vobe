@@ -1,84 +1,257 @@
-# VOBE 工程
+# VOBE
 
-电脑端 Python 本地服务 + 手机网页遥控器。一期对接 Windows，三期已补齐 macOS / Linux 平台后端（待对应系统真机验证）。二期补充二维码、按键配置、触控惯性与音频状态展示。
+> **用手机当电脑的无线麦克风和无线键鼠**：电脑端一个 Python 程序同时起 HTTP + WebSocket 服务，手机扫码打开网页即可在电脑上「按住说话 + 触控板 + 滚轮 + 快捷键」，语音识别交给电脑上已有的输入法完成。
 
-## 目录结构
+支持 **Windows 10/11**（主力，已打包单文件 exe，v1.4.0），macOS / Linux 后端代码已就绪（待真机验证）。不装手机 App、不依赖云端、数据只在局域网内流转。
+
+![VOBE 电脑看板](docs/images/dashboard.png)
+
+<p align="center"><sub>电脑端看板（Tkinter 原生绘制，深色极简 UI，Lucide 图标）</sub></p>
+
+---
+
+## 目录
+
+- [1. 它解决什么问题](#1-它解决什么问题)
+- [2. 界面预览](#2-界面预览)
+- [3. 功能特性](#3-功能特性)
+- [4. 与 Vibe Coding 语音输入设备的对比](#4-与-vibe-coding-语音输入设备的对比)
+- [5. 系统架构](#5-系统架构)
+- [6. 目录结构](#6-目录结构)
+- [7. 快速开始](#7-快速开始)
+- [8. 操作指引](#8-操作指引)
+- [9. 配置说明](#9-配置说明)
+- [10. 跨平台运行与驱动](#10-跨平台运行与驱动)
+- [11. 打包为 exe](#11-打包为-exe)
+- [12. 测试与自检](#12-测试与自检)
+- [13. 三端发版（CI/CD）](#13-三端发版cicd)
+- [14. 已知限制与路线图](#14-已知限制与路线图)
+- [15. 开源许可与致谢](#15-开源许可与致谢)
+- [16. 参考资料](#16-参考资料)
+
+---
+
+## 1. 它解决什么问题
+
+「Vibe Coding」让开发者越来越多地用**说话**代替打字：对着 AI 描述需求，让 AI 写代码。但落到桌面环境，常见的痛点是：
+
+- 电脑麦克风离得远、收音差；单独买一支「语音键盘 / 语音控制器」要额外花钱；
+- 云端语音转写软件（Wispr Flow、Aqua Voice 等）按月订阅，音频要上传到第三方；
+- 有些临时场景（开会、演示、沙发上远程操作电脑）既想用手机当麦克风，又想在电脑上点几下、滚一下、切个窗口。
+
+**VOBE 的做法**：把手机变成电脑的「无线麦克风 + 无线触控板/滚轮/快捷键」。
+
+1. 电脑上双击 `VOBE.exe`，打开原生看板，自动生成访问二维码；
+2. 手机和电脑连同一个 Wi‑Fi，扫码即可打开网页遥控器（无需安装 App）；
+3. 手机按住「按住说话」，浏览器采集麦克风音频流，通过 WebSocket 实时传到电脑，经虚拟声卡（Windows: VB-Cable）输出，电脑上的输入法「听」到后直接出字；
+4. 同一个网页里还能滑触控板、拖滚轮条、点快捷键，远程操控电脑鼠标与键盘。
+
+**VOBE 不做语音识别**——识别由你电脑上已经装好的输入法（微信输入法、豆包输入法等）完成，所以没有按字计费、也不上传音频到 VOBE 的服务器。
+
+---
+
+## 2. 界面预览
+
+**电脑端看板（默认窗口）**：左侧扫码入口（二维码随窗口自适应）、访问地址、6 位配对码；右侧实时链路监控、本地驱动状态、快捷配置。
+
+![电脑端看板](docs/images/dashboard.png)
+
+**电脑端看板（放大窗口）**：二维码自动放大到约 300 px，模块按整数像素绘制，远距离扫码更轻松。
+
+![电脑端看板-放大窗口](docs/images/dashboard-qr-adaptive.png)
+
+**诊断日志与链路自检**：底部诊断日志可折叠/展开；展开后是覆盖 17 项易错状态的「链路自检」胶囊栏（按 Win / macOS / Linux 标记适用范围，悬停可看详情），用于三平台排障。
+
+![诊断日志与链路自检](docs/images/dashboard-diagnostics.png)
+
+**手机端网页遥控器**（Chrome / 系统浏览器，深色配色，图标在暗色模式下保持浅色描边）：
+
+<p align="center"><img src="docs/images/mobile.png" alt="手机端网页遥控器" width="360"></p>
+
+---
+
+## 3. 功能特性
+
+### 无线麦克风（语音上行）
+
+- 手机浏览器 `MediaRecorder` 采集 **WebM/Opus** 分片，经 WebSocket 二进制帧流式上传；
+- 电脑端 **实时解码 → 写入虚拟声卡播放端**（PyAV 解码 + sounddevice，Windows 默认 `CABLE Input`），输入法即可直接取音出字；
+- 配对成功自动把系统默认麦克风切到虚拟麦克风录音端（`CABLE Output`），断开或退出自动恢复（`audio.auto_switch_input`）；
+- 可选本地落盘保存（`recordings/*.webm`），手机端有实时电平条与分片/字节统计。
+
+### 无线键鼠
+
+- 触控板相对移动（灵敏度滑块 0.2–3.0，写回 `config.json` 持久化）、单击左键、双指轻点右键；
+- 右侧纵向滚轮条（带惯性势能，滚轮灵敏度 0.5–4.0），支持细粒度滚轮量，不强制 120 整数倍；
+- 快捷按键网格（复制 / 粘贴 / 回车 / 退格 / 切换窗口 / Esc，可在 `config.json` 的 `web.shortcuts` 自定义）；
+- 单键与组合键（`ctrl+c`、`alt+tab` 等）通过平台抽象层注入系统输入流。
+
+### 语音输入法热键联动
+
+- 电脑看板「快捷配置 → 语音输入法热键」可点击弹窗热改：触发类型（不启用 / 微信输入法 / 豆包输入法 / 自定义）、交互模式（按住说话 / 单击切换）、组合键（可按键采集）；
+- 手机按住/单击「按住说话」时同步下发 `ime_voice_start` → `audio_start` … `audio_end` → `ime_voice_end`，电脑端自动按住/松开输入法语音热键；断线或异常退出有兜底释放，避免按键卡住。
+
+### 电脑端看板（Tkinter 原生）
+
+- 深色极简 UI，全部图标来自 **Lucide** 开源图标库（ISC），PC 端用 Pillow 栅格化、手机端用同文档内联 SVG sprite，跨平台显示统一；
+- 二维码随左侧卡片剩余空间自适应（整数像素模块、自带 2 模块静区）；
+- 「本地驱动 · 声卡桥接」卡片：只检测当前系统的声卡桥接组件（Windows VB-Cable / macOS BlackHole 2ch / Linux PulseAudio null-sink），显示已就绪 / 部分匹配 / 未安装 / 平台不支持；未安装时提供官方下载页与命令复制，已就绪时提供卸载入口；
+- 可折叠诊断日志 + 「链路自检」状态栏，为三平台调试提供 17 项易错状态一览；
+- 系统托盘（关闭窗口最小化到托盘，服务不中断）、单实例锁（第二次启动只唤起首屏）、窗口/任务栏/exe 图标统一。
+
+### 安全与网络
+
+- 仅局域网直连，**不做云端中继、不做异地控制**；
+- 6 位配对码鉴权，鉴权通过前拒绝一切指令与音频；
+- 自动生成自签 HTTPS 证书并绑定 TLS（浏览器麦克风需要安全上下文），状态接口与自检可查 TLS 状态；
+- 可选 UDP 局域网发现（默认关闭）、可选 `security.allowed_origins` 白名单。
+
+---
+
+## 4. 与 Vibe Coding 语音输入设备的对比
+
+2026 年 Vibe Coding 带火了一批「对着电脑说话」的输入硬件和软件：有去掉字母键的语音小键盘（如 AhaKey‑X1，4 个按键 + 拨杆 + 麦克风接口，269 元起）、与 AI 助手联动的无线麦克风（猛玛 LARK A2 × 腾讯 WorkBuddy 联名款，单击唤醒 / 长按删除 / 双击发送）、桌面语音控制板（Genspark SecondBrain VoicePad，5 键双麦，零售 169 美元）、内置双麦与音箱的机械键盘（Angry Miao CYBERBOARD AI），甚至语音输入戒指（OASIS Ring、PILO）；软件侧则有 Wispr Flow（约 $15/月，云端转写）、Aqua Voice（约 $10–12/月，云端）、Superwhisper（$8.49/月或 $249.99 买断，可本地 Whisper）等成熟听写产品；此外还有把手机当虚拟麦克风的 WO Mic、AudioRelay、MicYou（含扫码 Web 模式），以及共享键鼠的 Deskflow、KDE Connect 等。
+
+VOBE 与它们的关系和差异如下（信息来自 2026 年公开报道与产品页，价格与功能可能变动，仅作客观对照）：
+
+| 维度 | VOBE | 专用语音硬件（AhaKey‑X1 / VoicePad / LARK A2 等） | 云端听写软件（Wispr Flow / Aqua Voice 等） | 手机当麦软件（WO Mic / MicYou 等） | 软件 KVM（Deskflow 等） |
+| --- | --- | --- | --- | --- | --- |
+| 额外硬件成本 | **无**，复用手机与现有电脑/输入法 | 约 ¥269 起 / $119–169 | 约 $10–15/月订阅，或买断 | 免费或低价订阅 | 免费 |
+| 手机端安装 | **不需要**，浏览器扫码即用 | 需买设备、配对 | 需装 App（支持 Mac/Windows/手机） | 通常需装手机 App（MicYou 有 Web 模式） | 需装客户端（多为电脑间） |
+| 语音识别 | 不做识别，交给本机输入法（微信/豆包等） | 依赖配套软件/服务 | **自带云端大模型转写**，带上下文与润色 | 只传音频，识别交给电脑软件 | 无 |
+| 音频去向 / 隐私 | 只在局域网内，不上传云端 | 多为云端联动 | 云端为主（Superwhisper 等可本地） | 局域网/USB | 局域网（TLS） |
+| 在线依赖 | 局域网内完全离线可用（识别看输入法） | 多数需联网 | 基本需联网 | 局域网/USB，离线可用 | 离线可用 |
+| 键鼠远程控制 | **有**（触控板、滚轮、快捷键、组合键） | 部分有确认键/拨杆，不控鼠标 | 无 | 无 | 有（多电脑间共享键鼠） |
+| 语音输入法热键联动 | **有**（按住/单击、多种输入法热键热改） | 硬件按键触发 | 软件自带热键 | 无 | 无 |
+| 高级拾音与 AI 能力 | 无降噪/AI 润色/屏幕上下文 | 专业麦克风收音、AI 润色、Agent 审批 | 强（上下文纠错、格式化、Command Mode 等） | 部分有降噪、EQ、耳返 | 无 |
+| 成熟度与生态 | 自研开源小工具，v1.4.0 | 商业产品，有品牌与售后 | 商业成熟产品，SOC 2 等认证 | 较成熟 | 成熟开源项目 |
+| 跨平台 | Windows 已打包；macOS/Linux 代码就绪待真机验证 | 多为 Win/Mac | Win/Mac/手机 | Win/Mac/Linux | Win/Mac/Linux/Wayland |
+
+### 4.1 VOBE 的优势
+
+1. **零新增硬件、零订阅**：手机就是麦克风、触控板和滚轮，不买专门语音键盘也不付月费；对已有输入法的用户，「语音识别」这块成本为零。
+2. **手机端零安装**：浏览器扫码即用，不挑鸿蒙/Android/iOS，访客或临时设备也能用。
+3. **隐私可控、局域网离线**：音频只在同一 Wi‑Fi 内从手机传到电脑的虚拟声卡，不经过任何云端；没有 VOBE 账号体系，也没有按字数计费。
+4. **语音 + 键鼠一体化**：市面语音硬件大多只解决「说」，VOBE 同时解决「说」和「点/滚/切窗口」；配合语音输入法热键联动，按住手机就能触发电脑上的输入法语音模式。
+5. **轻量单文件交付**：Windows 是约 71 MB 的单文件 `VOBE.exe`，免安装；看板自带驱动检测、下载/卸载引导与三平台链路自检，排障成本低。
+6. **工程可维护性**：平台能力抽象隔离（Windows SendInput+COM / macOS Quartz+SwitchAudioSource / Linux XTest+pactl），已有单元测试、无头自检、CI 三端发版口令「三端发版」。
+
+### 4.2 VOBE 的劣势与边界
+
+1. **自身不做语音识别**：出字效果取决于电脑上的输入法质量、热键是否兼容以及虚拟声卡是否被输入法正确采集；没有 Wispr Flow / Aqua Voice 那种上下文纠错、自动排版、Command Mode 等 AI 增强。
+2. **首次配置有门槛**：需要安装虚拟声卡桥接驱动（Windows VB‑Cable / macOS BlackHole / Linux null‑sink），部分场景还需手动授权辅助功能（macOS）或切换 X11 会话（Linux）；对不想折腾驱动的普通用户不如插上就用的专用硬件省心。
+3. **依赖同一局域网与手机前台**：手机和电脑要在同一网段；自签 HTTPS 证书在鸿蒙浏览器 / 微信内置浏览器上存在兼容性差异；手机网页需要保持亮屏在前台，锁屏或切后台可能中断录音，也做不到专用硬件那种单键盲操。
+4. **音频链路环节多、实时性受环境影响**：浏览器编码 → WebSocket → 解码 → 虚拟声卡 → 输入法，链路比有线麦克风长；Wi‑Fi 抖动会带来延迟或丢帧，也没有专业硬件麦克风的收音与降噪能力。
+5. **缺少 AI Agent 交互硬件能力**：不具备 VoicePad、CYBERBOARD AI、语音戒指等产品的 Agent 审批键、屏幕状态、专属 AI 快捷键等功能。
+6. **成熟度与信任度有差距**：这是个人/小团队项目，没有商业产品的品牌、客服、企业合规认证；macOS / Linux 后端仅通过单元测试与 mock 验证，尚未真机回归；Windows exe 未做代码签名，首次运行会有 SmartScreen 提示。
+7. **范围克制**：明确不做云端中继、异地控制、账号与多用户权限，也不支持锁屏、UAC、系统安全弹窗内的模拟输入。
+
+**适合谁**：Windows 为主、已经用着输入法语音（微信/豆包）的开发者或办公用户；想低成本把手机变成电脑无线麦克风 + 遥控器；对数据不出局域网有要求；愿意按引导装一个虚拟声卡驱动的人。
+
+**不适合谁**：希望开箱即用、不装任何驱动；需要离线本地大模型转写与 AI 润色；需要 Agent 审批/屏幕状态等专用硬件功能；企业采购要求商业支持与合规认证。
+
+---
+
+## 5. 系统架构
+
+```text
+┌──────────────────────────── 电脑端（Python） ────────────────────────────┐
+│  VOBE.exe / python -m src.dashboard                                      │
+│                                                                          │
+│  ┌───────────────┐   status 轮询 / 配置热改 / 二维码   ┌───────────────┐  │
+│  │ Tkinter 看板   │ ◀──────────────────────────────▶ │  aiohttp 服务  │  │
+│  │ 扫码/监控/配置  │                                  │  HTTP + WS 同端口│  │
+│  │ 诊断日志/自检   │                                  └───────┬───────┘  │
+│  └───────────────┘                                          │          │
+│                                                              ▼          │
+│  平台抽象层 core/platform/   ◀── 指令路由 ──  auth 配对鉴权 / config 合并  │
+│   Windows: SendInput + COM     macOS: Quartz + SwitchAudioSource         │
+│   Linux: X11 XTest + pactl                                               │
+│                                                                          │
+│  音频链：WS 二进制帧 → AudioRecorder 落盘 / rt_output(PyAV→sounddevice) ─▶ CABLE Input │
+│  驱动检测：core/driver_check.py（VB-Cable / BlackHole / PulseAudio）       │
+└──────────────────────────────────────────────────────────────────────────┘
+                               ▲ HTTPS / WSS（自签证书，局域网）
+                               │
+┌──────────────────────────── 手机端（浏览器） ────────────────────────────┐
+│  static/index.html + style.css + app.js                                  │
+│  扫码打开 → 配对码鉴权 → 触控板 / 滚轮条 / 快捷键 / 按住说话（MediaRecorder）│
+│  设置抽屉：灵敏度、滚轮灵敏度、默认麦克风、虚拟声卡输出、权限、重连         │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 6. 目录结构
 
 ```text
 vobe/
-├── config.json              # 端口、配对码、音频、鼠标、热键配置
+├── app.py                     # PyInstaller 打包入口（启动看板）
+├── release.ps1                # 三端发版一键脚本（语音口令「三端发版」执行入口）
+├── build_exe.bat              # Windows 本地打包脚本
+├── 启动VOBE.bat                # Windows 源码快捷启动脚本
+├── install_deps.py            # 依赖安装辅助
+├── selftest.py                # 本地闭环自检（鉴权/状态/指令/音频落盘）
+├── config.json                # 端口、配对码、音频、鼠标、热键、快捷键配置
 ├── requirements.txt
+├── VOBE.spec                  # PyInstaller 配置（三平台共用）
+├── docs/images/               # README 界面截图
 ├── src/
-│   ├── main.py              # 启动入口
-│   ├── config.py            # 配置加载与目录（默认设备关键字/快捷键按平台区分）
-│   ├── auth.py              # 配对鉴权
-│   ├── server.py            # HTTP + WebSocket 服务与指令路由
-│   ├── single_instance.py   # 单实例锁（Windows 互斥体 / POSIX flock）
+│   ├── version.py             # 版本号单一来源（APP_VERSION）
+│   ├── main.py                # 命令行启动入口（仅服务）
+│   ├── dashboard.py           # Tkinter 原生看板（扫码/监控/配置/日志/自检/托盘）
+│   ├── server.py              # aiohttp HTTP + WebSocket 服务、TLS、指令路由
+│   ├── auth.py                # 配对鉴权
+│   ├── config.py              # 配置加载、默认值合并、运行期写回
+│   ├── icons.py / icons_data.py # Lucide 图标解析与 Pillow 栅格化
+│   ├── single_instance.py     # 单实例锁（Windows 互斥体 / POSIX flock）
 │   ├── core/
-│   │   ├── audio_bridge.py   # 音频分片接收与落盘
-│   │   ├── driver_check.py   # 本地声卡桥接驱动检测、状态与卸载引导
-│   │   └── platform/
-│   │       ├── base.py       # 跨平台抽象接口与组合键解析
-│   │       ├── factory.py    # 平台后端选择与平台默认值
-│   │       ├── windows.py     # Windows SendInput 实现
-│   │       ├── windows_audio.py # Windows 默认麦克风切换（COM）
-│   │       ├── macos.py       # macOS Quartz CGEvent + SwitchAudioSource
-│   │       ├── linux.py       # Linux X11 XTest + pactl
-│   │       └── unsupported.py # 未实现平台占位
+│   │   ├── audio_bridge.py    # 音频分片接收与落盘
+│   │   ├── rt_output.py       # WebM/Opus 增量解码 → 虚拟声卡实时输出
+│   │   ├── driver_check.py    # 声卡桥接驱动检测、状态与卸载引导
+│   │   ├── discovery.py       # 可选 UDP 局域网发现
+│   │   └── platform/          # base / factory / windows / windows_audio / macos / linux / unsupported
 │   └── routes/
 ├── static/
-│   ├── index.html
-│   ├── style.css
-│   └── app.js
-├── tests/
-│   └── test_platform.py     # 跨平台平台层单元测试（mock CLI，不依赖真实 mac/Linux）
-│   └── test_driver_check.py # 声卡驱动检测状态机与卸载引导测试
-├── recordings/              # 上传音频保存目录
+│   ├── index.html             # 手机端页面（内联 Lucide SVG sprite）
+│   ├── style.css / app.js     # 手机端样式与交互
+│   ├── icons.svg / logo.svg   # 图标留档与 favicon
+├── assets/                    # logo.png / logo.ico / lucide 原始 SVG 与 LICENSE
+├── tools/                     # fetch_lucide.py / export_icons_svg.py / make_icon.py / set_version.py
+├── tests/                     # test_platform.py / test_driver_check.py（共 19 项）
+├── .github/workflows/         # build.yml（CI 门禁）/ release.yml（三端发布）
+├── recordings/                # 上传音频保存目录
 └── logs/
 ```
 
-## 启动
+---
 
-### 快捷启动（Windows）
+## 7. 快速开始
 
-双击 `启动VOBE.bat`：脚本会检查 Python 版本、依赖是否可用，必要时安装依赖，自动打开本机网页并启动服务。
+### 7.1 直接运行 Windows 版（推荐）
 
-如果依赖安装异常，可在 `C:\Dev\Vobe\vobe` 目录打开 PowerShell，先运行：
+1. 到 [GitHub Releases](https://github.com/btbj/Vobe/releases) 下载最新 `VOBE-windows-x64.zip` 并解压（或使用仓库 `dist/VOBE.exe`）；
+2. 双击 `VOBE.exe`（首次 SmartScreen 选「更多信息 → 仍要运行」）；
+3. 看板弹出后，按第 8 节「操作指引」扫码使用。
 
-```powershell
-python install_deps.py
-```
+> 便携运行：程序会在 exe 所在目录生成 `logs/`、`recordings/`、`certs/` 并读写 `config.json`，整个目录可拷贝迁移。
 
-再运行：
+### 7.2 源码启动（Windows）
 
-```powershell
-python -m src.main
-```
+双击 `启动VOBE.bat`：自动检查 Python 与依赖，必要时安装，然后启动看板并打开本机页面。
 
-### 命令行启动
+或手动在 PowerShell 中执行：
 
 ```powershell
 cd C:\Dev\Vobe\vobe
 python -m pip install -r requirements.txt
-python -m src.main
+python -m src.dashboard        # 启动看板（含 HTTP/WS 服务）
+# 或仅启动无界面服务：python -m src.main
 ```
 
-启动后控制台输出局域网地址、本机回环地址和配对码；手机与电脑连接同一 Wi‑Fi，浏览器扫码或打开页面即可。
+如果 `python -m pip install` 一闪而过或找错解释器，先运行 `python install_deps.py`，或通过环境变量 `VOBE_PYTHON` 指定带完整 Tcl/Tk 的 Python。
 
-## 功能范围
-
-- HTTP 页面托管、WebSocket 鉴权与控制指令。
-- 鼠标相对移动、点击、滚轮、单键与组合键。
-- 网页麦克风采集 WebM/Opus 分片并上传落盘。
-- 二维码图片接口、快捷按键配置下发、音频上传帧数/字节统计。
-- 触控板与滚轮抬起惯性衰减、前后端配置读取。
-- 二期优化：手机端灵敏度/滚轮灵敏度滑块（运行期写回 config.json）、录音电平条与峰值诊断、默认麦克风自动切换/恢复（Windows COM，可配置 `audio.auto_switch_input`）、虚拟声卡实时输出（PyAV 解码 WebM/Opus → sounddevice 写入 CABLE Input，`audio.rt_output_enabled` 控制）、电脑看板语音输入法热键点击热修改（触发类型/交互模式/组合键）、手机端按热键模式发送对应标签并支持按住/单击两种交互、可选 UDP 局域网发现（`discovery.enabled`）、连接设备列表与默认输入状态展示。
-- 平台抽象层隔离各系统专有调用，已提供 Windows（SendInput + COM）、macOS（Quartz CGEvent + SwitchAudioSource）、Linux（X11 XTest + pactl）三个后端。
-- 电脑看板「本地驱动」卡片：只检测当前平台的声卡桥接组件（VB-Cable / BlackHole 2ch / PulseAudio 虚拟 sink），展示就绪、部分匹配、未安装状态；未安装时跳转官方下载页或复制创建命令，已就绪时提供卸载入口（Windows 调用系统卸载程序，macOS 复制 Homebrew 卸载命令，Linux 卸载对应 null-sink 模块）。
-
-## macOS / Linux 运行说明
-
-通用启动（两平台一致，先安装依赖）：
+### 7.3 源码启动（macOS / Linux）
 
 ```bash
 cd vobe
@@ -86,60 +259,162 @@ python3 -m pip install -r requirements.txt
 python3 -m src.dashboard
 ```
 
-### macOS
+macOS 需在「系统设置 → 隐私与安全性 → 辅助功能」授权终端或 VOBE.app；Linux 目前使用 X11 XTest（原生 Wayland 会话需改用 X11）。驱动与平台细节见第 10 节。
 
-1. 授予辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，勾选运行 VOBE 的终端（Terminal / iTerm）或打包后的应用，然后重启程序。`/api/status` 的 `platform_permission` 会显示是否已授权。
-2. 虚拟声卡：安装 [BlackHole](https://existential.audio/blackhole/)（2ch 即可），默认输出/输入设备关键字为 `BlackHole 2ch`；手机音频经 `core/rt_output.py` 写入 BlackHole，系统默认输入设为 BlackHole 即可被输入法采集。
-3. 默认麦克风自动切换：安装 `SwitchAudioSource`（`brew install switchaudio-osx`），配置 `audio.auto_switch_input=true` 后，配对成功会切到关键字匹配的输入设备，断开/退出时恢复原输入；缺少该命令时只在状态里提示，不影响录音落盘。
-4. 窗口图标使用 `assets/logo.png`（Tk `iconphoto`）。
+---
 
-### Linux
+## 8. 操作指引
 
-1. 会话：当前后端使用 X11 XTest，适用于 X11 会话及 XWayland 下的 X11 应用；原生 Wayland 会话无通用注入 API，程序会明确提示改用 X11 会话（例如 Ubuntu 登录界面选择 “Ubuntu on Xorg”），不会假装成功。
-2. 依赖：`libX11` 与 `libXtst`（Debian/Ubuntu：`sudo apt install libx11-6 libxtst6`）。
-3. 虚拟麦克风（PulseAudio / PipeWire-pulse）：创建一个名为 `vobe_sink` 的虚拟输出，其 monitor 源作为默认麦克风：
+### 8.1 连接：扫码 → 配对
 
-   ```bash
-   pactl load-module module-null-sink sink_name=vobe_sink sink_properties=device.description=VOBE-Mic
-   pactl set-default-source vobe_sink.monitor
-   ```
+1. 手机与电脑连接**同一个 Wi‑Fi**；
+2. 打开电脑看板，用手机相机/浏览器扫描左侧二维码（二维码内容为 `https://<电脑局域网IP>:8080/`）；
+3. 首次打开自签证书页面时，浏览器会提示「连接不安全」，选择「高级 → 继续访问」即可（HTTPS 是浏览器允许网页使用麦克风的前提）；
+4. 网页顶部状态点变绿即表示 WebSocket 已连接；若配对码不是默认值，在右上角「设置齿轮 → 配对码」中填入看板显示的 6 位配对码即可。
 
-   默认关键字 `output_device_keyword` / `input_device_keyword` 均为 `vobe_sink`，可按实际设备名修改。
-4. 默认麦克风切换使用 `pactl`（`get-default-source` / `set-default-source` / `list sources`），配对成功切换、断开/退出恢复。
-5. 热键：默认快捷键使用 `ctrl+c` 等，微信输入法热键默认 `ctrl+win`（映射为 Super）。
+> 手机端 Chrome 暗色模式下图标显示为浅色描边，是刻意适配的 `color-scheme: dark`，不会变成黑色。
 
-> 说明：以上 macOS / Linux 后端目前通过单元测试与 mock 验证了键表、组合键解析、快捷键校验与默认麦克风切换流程，尚未在对应系统真机实测。
+### 8.2 触控板与滚轮
 
-## 打包为 Windows exe
+- **触控板**：单指滑动移动鼠标（带惯性）；轻点左键；双指轻点右键；
+- **右侧滚轮条**：上下拖动，松手带惯性衰减；「设置 → 滚轮灵敏度」可调；
+- **灵敏度**：设置抽屉中拖动「鼠标灵敏度」滑块（0.2–3.0），松手即写回 `config.json` 并热生效。
+
+### 8.3 快捷键
+
+页面下方快捷键网格默认：复制 `ctrl+c`、粘贴 `ctrl+v`、回车 `enter`、退格 `backspace`、切换窗口 `alt+tab`、Esc `escape`。需要自定义时编辑 `config.json`：
+
+```json
+"web": {
+  "shortcuts": [
+    { "label": "复制", "code": "ctrl+c" },
+    { "label": "粘贴", "code": "ctrl+v" }
+  ]
+}
+```
+
+支持 `ctrl / alt / shift / win(cmd) / right+` 修饰与方向键、F1–F12、符号键等。
+
+### 8.4 语音输入（核心玩法）
+
+**推荐配置（Windows）**：
+
+1. 安装虚拟声卡 [VB‑Cable](https://vb-audio.com/Cable/)（看板「本地驱动」卡片会显示是否已就绪，未安装时有「前往下载」按钮）；
+2. 电脑看板「快捷配置 → 语音输入法热键」点击卡片，选择输入法类型（微信输入法 / 豆包输入法 / 自定义）、交互模式（按住说话 / 单击切换）与组合键并保存（热生效）；
+3. 把电脑默认麦克风设为虚拟声卡的录音端（`CABLE Output`）。开启 `audio.auto_switch_input: true` 后，手机配对成功会自动切换，断开/退出自动恢复；
+4. 手机上点**「按住说话」**（toggle 模式为单击开始/结束）：手机麦克风 → 网页 WebM/Opus 分片 → WebSocket → 电脑虚拟声卡 → 输入法出字；
+5. 说话时页面电平条会实时跳动，下方显示「已传 N 分片」与语音热键标签。
+
+> 如果只想把手机录音存到电脑而不走实时声卡，可把 `audio.rt_output_enabled` 设为 `false`，音频仍会落盘到 `recordings/` 并可在看板「实时链路监控」中查看分片数。
+
+### 8.5 看板怎么读
+
+| 区域 | 作用 |
+| --- | --- |
+| 扫码连接入口 | 自适应二维码、访问地址（复制/打开）、6 位配对码、当前网卡 IP |
+| 实时链路监控 | 手机端连接状态、音频上行状态（格式/分片数）、最近键鼠指令 |
+| 本地驱动 · 声卡桥接 | 当前系统声卡桥接组件状态；未安装可跳转下载/复制命令；已就绪可一键卸载 |
+| 快捷配置 | 鼠标灵敏度、语音输入法热键（可点击热改）、音频本地落盘、默认麦克风切换状态 |
+| 诊断日志 | 底部可折叠抽屉；展开后是 17 项「链路自检」胶囊（悬停看详情，只观测不阻断主流程） |
+| 顶栏 | 服务状态点、平台标识、版本号（读取 `src/version.py`） |
+
+### 8.6 手机设置抽屉
+
+右上角齿轮进入：平台、配对码、鼠标灵敏度、滚轮灵敏度、已连接设备数、默认麦克风状态、虚拟声卡输出状态、音频格式、麦克风权限检测、「断开并重连」。
+
+---
+
+## 9. 配置说明
+
+`config.json` 位于程序所在目录（源码运行为工程根目录，打包后为 exe 所在目录），采用「默认配置 + 用户配置」分段合并，缺失字段自动回退默认值：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `host` / `port` | `0.0.0.0` / `8080` | Web 与 WebSocket 监听地址（同一端口，HTTPS 复用） |
+| `pair_code` | `000000` | 6 位配对码，建议修改 |
+| `security.https_enabled` | `true` | 启用自签 HTTPS（浏览器麦克风必需） |
+| `security.cert_host` | `vobe.local` | 自签证书的 subject / SAN 主机名 |
+| `security.allowed_origins` | `[]` | 可选 Origin 白名单，防跨站误连 |
+| `audio.format` / `sample_rate` / `channels` | `webm_opus` / `16000` / `1` | 音频上传格式 |
+| `audio.save_enabled` / `save_path` | `true` / `recordings` | 是否落盘保存与目录 |
+| `audio.output_device_keyword` | `CABLE Input` | 实时输出目标（虚拟声卡播放端关键字） |
+| `audio.input_device_keyword` | `CABLE Output` | 自动切换默认麦克风的关键字（录音端） |
+| `audio.auto_switch_input` | `true`（当前配置） | 配对后自动切默认麦克风，断开/退出恢复 |
+| `audio.rt_output_enabled` | `true` | 解码后写虚拟声卡实时输出 |
+| `audio.max_buffer_seconds` | `0.6` | 实时输出缓冲上限 |
+| `mouse.sensitivity` / `wheel_ratio` / `inertia` | `1.0` / `1.5` / `true` | 鼠标灵敏度、滚轮比例与惯性 |
+| `ime.voice_trigger` | `off` | `off` / `wechat` / `doubao` / `custom` |
+| `ime.voice_mode` | `hold` | `hold` 按住说话 / `toggle` 单击切换 |
+| `ime.voice_hotkey` | `""` | 自定义语音热键组合键 |
+| `web.shortcuts` | 6 个默认按键 | 手机端快捷按键表 |
+| `discovery.enabled` | `false` | 可选 UDP 局域网发现 |
+| `dashboard.log_collapsed` | `true` | 看板启动时诊断日志是否折叠 |
+| `log_level` | `INFO` | 日志级别 |
+
+`/api/status` 会返回当前生效的版本号、平台、权限、音频统计、连接列表、默认麦克风状态、驱动状态等，排查问题时可先看它。
+
+---
+
+## 10. 跨平台运行与驱动
+
+| 平台 | 键鼠注入 | 默认麦克风切换 | 声卡桥接驱动 | 状态 |
+| --- | --- | --- | --- | --- |
+| Windows 10/11 | `SendInput`（ctypes） | COM `IPolicyConfig` | VB‑Cable | **主力平台**，已打包 exe 并实机验证 |
+| macOS | Quartz `CGEventPost` | `SwitchAudioSource`（`brew install switchaudio-osx`） | BlackHole 2ch | 后端代码就绪，单测通过，待真机验证 |
+| Linux | X11 XTest（XWayland 下可用，原生 Wayland 不支持注入会明确提示） | `pactl` | PulseAudio null‑sink `vobe_sink` | 后端代码就绪，单测通过，待真机验证 |
+
+- **macOS**：安装 [BlackHole](https://existential.audio/blackhole/)（2ch），默认设备关键字 `BlackHole 2ch`；辅助功能授权后重启程序；`tools/make_icon.py` 逻辑生成的 `assets/logo.png` 用于窗口图标，打包时由 CI 用 `sips + iconutil` 生成 `logo.icns`。
+- **Linux**：`sudo apt install libx11-6 libxtst6`；创建虚拟麦克风：
+
+  ```bash
+  pactl load-module module-null-sink sink_name=vobe_sink sink_properties=device.description=VOBE-Mic
+  pactl set-default-source vobe_sink.monitor
+  ```
+
+  看板「本地驱动」卡片会显示该 sink 状态，并可复制创建/卸载命令。
+- 未安装桥接驱动时，VOBE 仍可正常当触控板/滚轮/快捷键使用，语音部分会降级为仅落盘保存。
+
+---
+
+## 11. 打包为 exe
 
 ### 前置条件
 
-必须使用带完整 Tcl/Tk 的 Python 3.10+（`py` 启动器可用，且 `py -c "import tkinter; tkinter.Tk()"` 可正常弹窗）。若默认 `python` 指向沙箱/精简 Python，缺 `init.tcl` 时 PyInstaller 会排除 tkinter，产物双击无法打开界面。
+必须使用带完整 Tcl/Tk 的 Python 3.10+（`py -c "import tkinter; tkinter.Tk()"` 能弹窗）。若默认 `python` 指向沙箱/精简解释器，缺 `init.tcl` 时 PyInstaller 会把 tkinter 排除，产物双击无界面。
 
-### 打包命令
-
-在带完整 Tcl/Tk 的 Python 环境下进入工程目录：
+### 打包命令（Windows）
 
 ```powershell
-py -m pip install -r requirements.txt
-py -m PyInstaller VOBE.spec --noconfirm --clean
+cd C:\Dev\Vobe\vobe
+python -m pip install -r requirements.txt pyinstaller
+python -m PyInstaller VOBE.spec --noconfirm --clean
 ```
 
-也可双击 `build_exe.bat`。产物位于 `dist/VOBE.exe`；分发时保留 exe 同级目录，程序会在 exe 所在目录生成 `logs/` 与 `recordings/`。
+也可双击 `build_exe.bat`（固定使用本机带完整 Tcl/Tk 与全部依赖的 Python 解释器）。产物在 `dist/VOBE.exe`。
 
-## 自检与单元测试
+- `VOBE.spec` 为三平台共用：Windows 出单文件 exe（内嵌 `static/`、`assets/`、`config.json`，图标 `assets/logo.ico`）；macOS 出 `VOBE.app`（onedir Bundle）；Linux 出 onedir 目录 `dist/VOBE/`。
+- 打包前请先关闭正在运行或驻留托盘的 `VOBE.exe`，否则覆盖失败。
+
+---
+
+## 12. 测试与自检
 
 ```powershell
-python selftest.py
+python selftest.py                                        # 本地闭环自检
+python -m unittest discover -s tests -q                   # 全部单测（19 项）
 python -m unittest tests.test_platform tests.test_driver_check -v
 ```
 
-自检脚本会启动本地服务模拟客户端，验证鉴权、状态接口和音频二进制帧接收；`tests/test_platform.py` 覆盖平台工厂选择、组合键解析、macOS / Linux 键表、`pactl` 解析、默认麦克风切换 mock 与看板热键校验；`tests/test_driver_check.py` 覆盖各平台驱动就绪/部分匹配/未安装状态与卸载引导。
+- `selftest.py`：启动本地服务并模拟客户端，验证状态接口、二维码 PNG、错误配对码拒绝、正确配对通过、配置查询、语音热键标签写入、音频分片落盘；
+- `tests/test_platform.py`：平台工厂选择、组合键解析、macOS / Linux 键表、`pactl` 解析、默认麦克风切换 mock、看板热键校验；
+- `tests/test_driver_check.py`：三平台驱动检测状态机（就绪 / 部分匹配 / 未安装）与卸载/下载引导。
 
-## 三端发版（CI/CD）
+---
+
+## 13. 三端发版（CI/CD）
 
 - **语音口令**：对助手说「三端发版」（默认补丁号 +1 正式发布）；「三端发版 1.5.0」指定版本；「三端预发版」发 Pre-release；「三端发版状态」查询最新 Release 与流水线。
-- **执行入口（方案 A）**：助手在本目录运行 `release.ps1`，等价于手动执行：
+- **执行入口（方案 A）**：助手在仓库根目录运行 `release.ps1`：
 
   ```powershell
   .\release.ps1                    # 补丁号 +1 正式发布
@@ -150,7 +425,43 @@ python -m unittest tests.test_platform tests.test_driver_check -v
   .\release.ps1 -Status            # 查询最近发布状态
   ```
 
-- **流水线**：`.github/workflows/release.yml` —— `prepare`（解析版本）→ `test`（全量单测 + 无头 selftest）→ `build`（矩阵：Windows x64 / Linux x64 / macOS arm64 / macOS x64，产物附 `build-info.json`）→ `release`（生成 `SHA256SUMS.txt` 并发布 GitHub Release，回写版本号到 main）→ `mirror`（可选：配置 `GITEE_TOKEN` 后同步码云 Release）→ `summary`。
-- **日常 CI**：`.github/workflows/build.yml` 只在 push main / PR 时跑语法检查、全量单测与无头自检，不再打包。
+- **发布流水线** `.github/workflows/release.yml`：`prepare`（解析版本）→ `test`（全量单测 + 无头 selftest 门禁）→ `build`（Windows x64 / Linux x64 / macOS arm64 / macOS x64 四目标，产物附 `build-info.json`）→ `release`（生成 `SHA256SUMS.txt`，发布 GitHub Release，回写版本号到 main）→ `mirror`（可选：配置 `GITEE_TOKEN` 后同步码云 Release）→ `summary`。
+- **日常 CI** `.github/workflows/build.yml`：push main / PR 时跑语法检查、全量单测与 xvfb 无头自检。
 - **版本号**：单一来源 `src/version.py` 的 `APP_VERSION`，看板顶栏与 `/api/status` 的 `version` 字段读取同一值，由 `tools/set_version.py <x.y.z>` 改写。
 - 方案细节见 `C:\Dev\Vobe\VOBE-CICD方案.md`。
+
+---
+
+## 14. 已知限制与路线图
+
+- macOS / Linux 尚未完成真机回归（键鼠注入、默认麦克风切换、虚拟声卡实时输出需在对应系统实测）；
+- Windows exe 未做代码签名（SmartScreen 提示）；macOS 为 ad-hoc 签名（首次需右键打开）；
+- 自签 HTTPS 证书在鸿蒙浏览器 / 微信内置浏览器存在兼容性差异，推荐使用系统浏览器 / Chrome；
+- macOS 下 pystray 与 Tk 主线程冲突，暂不启用托盘（关闭窗口即退出）；
+- 手机端需保持页面在前台亮屏，锁屏会中断录音；
+- 暂不做云端中继、异地控制、账号与多用户权限（如需重新启用需单独立项评估）；
+- 后续可选：Windows 代码签名、macOS Developer ID 公证、降噪/增益等音频增强、更多输入法热键模板。
+
+---
+
+## 15. 开源许可与致谢
+
+- 图标：[Lucide](https://lucide.dev/) `lucide-static@0.469.0`，ISC License（许可文本见 `assets/lucide/LICENSE`）；
+- 主要依赖：`aiohttp`、`qrcode`、`Pillow`、`PyAV`、`sounddevice`、`numpy`、`cryptography`、`pystray`、`PyInstaller`；
+- 界面截图均由本项目实际运行画面截取（Windows 11，v1.4.0）。
+
+---
+
+## 16. 参考资料
+
+- 36 氪：《从600万创作者到AI办公桌：猛玛联名WorkBuddy，打响「AI语音入口」卡位战》 https://36kr.com/p/3968554513150472
+- 经济观察网：《探路语音办公》（AhaKey‑X1 语音小键盘） http://www.eeo.com.cn/2026/0529/895471.shtml
+- 36 氪：《语音输入戒指OASIS走红，Vibe Coding带火了一波AI硬件》 https://36kr.com/p/3880964231707525
+- The Gadgeteer：*SecondBrain VoicePad replaces typing with five keys and your voice* https://the-gadgeteer.com/2026/11/24/secondbrain-voicepad/
+- Future Device：*Vibe Coding Microphone: What to Look For* https://futuredevice.ai/blogs/news/vibe-coding-microphone
+- SpeechBee：*Wispr Flow vs Aqua Voice (2026)* https://speechbee.app/compare/wispr-flow-vs-aqua-voice
+- Blip AI：*Wispr Flow Alternatives in 2026* https://www.blipai.app/blog/wispr-flow-alternatives
+- WebcamMicTest：《手机当电脑麦克风用的方法》（WO Mic） https://webcammictest.com/zh/mic/guides/phone-as-mic/
+- 搜狐：《MicYou：把手机变成电脑的高清外接麦克风》 https://m.sohu.com/a/1078960259_115785/
+- Deskflow 官网 https://deskflow.org/
+- 本项目计划书 `C:\Dev\Vobe\VOBE项目计划书.md`、CI/CD 方案 `C:\Dev\Vobe\VOBE-CICD方案.md`
