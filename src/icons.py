@@ -16,7 +16,6 @@ from __future__ import annotations
 import math
 import re
 from functools import lru_cache
-from typing import Iterable
 
 from PIL import Image, ImageDraw
 
@@ -356,7 +355,3 @@ def render_pillow(key: str, size: int = 16, color: str = "#9CA3AF",
                   stroke: float = DEFAULT_STROKE) -> Image.Image:
     """把 Lucide 图标栅格化为 RGBA 位图（结果带缓存，勿就地修改）。"""
     return _render_cached(resolve(key), int(size), str(color), float(stroke))
-
-
-def _iter_names() -> Iterable[str]:
-    return names()

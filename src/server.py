@@ -806,17 +806,6 @@ class VobeServer:
             self._ime_held = False
             self.logger.exception("语音热键触发失败: %s", exc)
 
-    def _ime_trigger_end(self) -> None:
-        if not self._ime_held:
-            return
-        try:
-            self.backend.release_combo(self._ime_active_hotkey)
-            self.logger.info("语音热键（按住）: 松开 %s", self._ime_active_hotkey)
-        except Exception as exc:
-            self.logger.exception("语音热键结束失败: %s", exc)
-        finally:
-            self._ime_held = False
-
     def _ime_release_safely(self) -> None:
         if self._ime_held:
             try:

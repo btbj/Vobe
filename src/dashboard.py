@@ -269,10 +269,6 @@ class VobeDashboard:
         self._set_main_window_visible(False)
         self.append_log("当前环境未启用系统托盘，主界面已最小化到任务栏")
 
-    def hide_to_tray(self) -> None:
-        """兼容旧调用：隐藏主界面（不退出服务）。"""
-        self.hide_main_window()
-
     def _drain_ui_events(self) -> None:
         """主线程消费托盘菜单事件与后台线程日志（不能跨线程直接操作 Tk）。"""
         if self._quitting:

@@ -14,19 +14,6 @@ import threading
 BROADCAST_ADDR = "255.255.255.255"
 
 
-def local_ips() -> list[str]:
-    """枚举本机非回环 IPv4，用于广播载荷。"""
-    ips: list[str] = []
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = info[4][0]
-            if not ip.startswith("127.") and ip not in ips:
-                ips.append(ip)
-    except OSError:
-        pass
-    return ips
-
-
 class DiscoveryBroadcaster:
     """后台线程 UDP 广播；失败只记调试日志，不影响主服务。"""
 

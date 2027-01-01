@@ -31,7 +31,7 @@ ICON_NAMES = [
     "qr-code", "copy", "external-link", "refresh-cw", "monitor", "smartphone",
     "activity", "audio-lines", "hard-drive-download", "scroll-text",
     "list-checks", "circle", "chevron-down", "chevron-right", "chevron-up",
-    "x", "triangle-alert", "info", "wifi", "rotate-ccw", "download",
+    "x", "triangle-alert", "info", "wifi", "download",
     "trash-2", "circle-check", "circle-alert", "gauge", "mouse", "eye-off",
 ]
 

@@ -216,14 +216,13 @@ vobe/
 │   │   ├── driver_check.py    # 声卡桥接驱动检测、状态与卸载引导
 │   │   ├── discovery.py       # 可选 UDP 局域网发现
 │   │   └── platform/          # base / factory / windows / windows_audio / macos / linux / unsupported
-│   └── routes/
 ├── static/
 │   ├── index.html             # 手机端页面（内联 Lucide SVG sprite）
 │   ├── style.css / app.js     # 手机端样式与交互
-│   ├── icons.svg / logo.svg   # 图标留档与 favicon
+│   └── logo.svg               # 手机端 favicon（与桌面图标同一视觉）
 ├── assets/                    # logo.png / logo.ico / lucide 原始 SVG 与 LICENSE
 ├── tools/                     # fetch_lucide.py / export_icons_svg.py / make_icon.py / set_version.py
-├── tests/                     # test_platform.py / test_driver_check.py（共 19 项）
+├── tests/                     # 8 个测试模块（共 60 项）
 ├── .github/workflows/         # build.yml（CI 门禁）/ release.yml（三端发布）
 ├── recordings/                # 上传音频保存目录
 └── logs/
