@@ -6,7 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from aiohttp import ClientSession, WSMsgType
+from aiohttp import ClientSession, WSMsgType, WSServerHandshakeError
 
 from src import config
 from src.server import create_app
@@ -40,6 +40,7 @@ async def main() -> None:
             public = await resp.json()
             assert public["version"]
             assert public["shortcuts"]
+            assert public["connected"] == 0
             assert "wheel_ratio" in public["mouse"]
             assert "default_input" in public and "audio_uplink" in public
             assert "level" in public["audio"] and "rt_output" in public["audio"]
@@ -71,7 +72,16 @@ async def main() -> None:
             assert "clients" in debug and "cert_debug" in debug and "entry_marks" in debug
             print("OK 本机调试接口")
 
-        async with session.ws_connect(f"{base}/ws") as ws:
+        try:
+            async with session.ws_connect(
+                f"{base}/ws", headers={"Origin": "https://evil.example"}
+            ):
+                raise AssertionError("跨站 Origin 应被拒绝")
+        except WSServerHandshakeError as exc:
+            assert exc.status == 403, exc.status
+        print("OK 跨站 Origin 被拒绝")
+
+        async with session.ws_connect(f"{base}/ws", headers={"Origin": base}) as ws:
             await ws.send_str(json.dumps({"type": "auth", "code": "wrong"}))
             msg = json.loads((await ws.receive()).data)
             assert msg["type"] == "auth_result" and not msg["ok"]
@@ -81,6 +91,11 @@ async def main() -> None:
             msg = json.loads((await ws.receive()).data)
             assert msg["ok"]
             print("OK 正确配对码通过")
+
+            async with session.get(f"{base}/api/status") as resp:
+                pub = await resp.json()
+            assert pub["connected"] == 1, pub["connected"]
+            print("OK 状态 connected 仅统计已鉴权连接")
 
             await ws.send_str(json.dumps({"type": "config_get"}))
             conf = json.loads((await ws.receive()).data)

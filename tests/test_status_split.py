@@ -92,7 +92,10 @@ def make_status_server() -> tuple[server.VobeServer, dict[str, int]]:
     s._startup_log = ["started"]
     s._entry_marks = ["entry"]
     s._cert_debug = ["cert debug"]
-    s._clients = {1: {"peer": "192.168.1.50", "since": "12:00:00", "authed": True}}
+    s._clients = {
+        1: {"peer": "192.168.1.50", "since": "12:00:00", "authed": True},
+        2: {"peer": "192.168.1.99", "since": "12:00:01", "authed": False},
+    }
 
     calls = {"routing": 0, "driver": 0, "lan": 0}
 
@@ -134,7 +137,7 @@ class StatusSplitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["platform"], "windows")
         self.assertEqual(data["platform_display"], "Windows")
         self.assertEqual(data["title"], "VOBE")
-        self.assertEqual(data["connected"], 2)
+        self.assertEqual(data["connected"], 1)
         self.assertIn("audio_uplink", data)
         self.assertEqual(data["default_input"], {"enabled": True, "switched": False})
         self.assertEqual(set(data["mouse"]), {"sensitivity", "wheel_ratio", "inertia"})

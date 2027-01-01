@@ -108,7 +108,9 @@
 - 仅局域网直连，**不做云端中继、不做异地控制**；
 - 6 位随机配对码鉴权（首次启动生成并持久化，支持看板一键更换），鉴权通过前拒绝一切指令与音频；扫码二维码携带一次性 `?code=<6位码>`，成功配对后服务端立即轮换配对码并关闭旧的已鉴权会话，旧码与旧二维码随即失效（`security.rotate_pair_code_after_pairing`，默认开启）；公开的 `/api/status` 不返回 `pair_code`，配对码与本机诊断信息只在本机可访问的 `/api/local/status` 返回，远程手机页面无法读取当前配对码；`/api/debug` 仅限本机访问；
 - 自动生成自签 HTTPS 证书并绑定 TLS（浏览器麦克风需要安全上下文），状态接口与自检可查 TLS 状态；
-- 可选 UDP 局域网发现（默认关闭）、可选 `security.allowed_origins` 白名单。
+- WebSocket 握手来源校验：请求 `Host` 必须属于可信主机（`localhost`、`127.0.0.1`、`::1`、`security.cert_host`、本机局域网 IP、本机主机名，以及 `security.allowed_origins` 中的主机），防止 DNS 重绑定；浏览器携带的 `Origin` 必须与当前服务同源，或精确命中 `security.allowed_origins`；`Origin: null`、伪造/跨站来源直接返回 `403`。不携带 `Origin` 的脚本/自检客户端允许握手，但仍必须通过配对码鉴权；
+- 配对鉴权防爆破：未鉴权连接超过 8 秒未完成配对自动关闭（关闭码 `4008`）；同一连接连续失败 5 次关闭连接（关闭码 `4003`）；同一 IP 在 60 秒窗口内累计失败 20 次后封禁 60 秒，期间 WebSocket 握手返回 `429`；认证成功后清空该连接与来源的失败计数；
+- 可选 UDP 局域网发现（默认关闭）。
 
 ---
 
@@ -344,7 +346,7 @@ VOBE 采用「平台默认配置 + 用户覆盖」的分层配置，仓库与发
 | `pair_code` | 首次启动随机生成 | 6 位数字配对码，自动生成并持久化；可在看板点击“更换配对码”热更新 |
 | `security.https_enabled` | `true` | 启用自签 HTTPS（浏览器麦克风必需） |
 | `security.cert_host` | `vobe.local` | 自签证书的 subject / SAN 主机名 |
-| `security.allowed_origins` | `[]` | 可选 Origin 白名单，防跨站误连 |
+| `security.allowed_origins` | `[]` | 额外放行的精确 Origin 字符串列表（如 `https://app.example.com`），用于反向代理或自定义域名；默认仅允许与当前服务同源 |
 | `security.rotate_pair_code_after_pairing` | `true` | 成功配对后自动轮换 6 位配对码并关闭旧的已鉴权会话，旧码/旧二维码立即失效 |
 | `audio.format` / `sample_rate` / `channels` | `webm_opus` / `16000` / `1` | 音频上传格式 |
 | `audio.save_enabled` / `save_path` | `false` / `recordings` | 调试落盘默认关闭，仅在看板点击“开启落盘”后生效并写回配置；目录为保存路径 |
@@ -365,7 +367,7 @@ VOBE 采用「平台默认配置 + 用户覆盖」的分层配置，仓库与发
 
 状态接口分为三层：
 
-- `GET /api/status`（公开精简）：供手机页面与基础健康检查使用，返回 `version` / `platform` / `platform_display` / `title` / `connected` / `session_uptime` / `audio_uplink` / `default_input`（仅 `enabled`、`switched`）/ `mouse`（仅 `sensitivity`、`wheel_ratio`、`inertia`）/ `shortcuts` / `ime`（仅 `voice_trigger`、`voice_mode`、`voice_hotkey`）以及白名单化的 `audio` 运行字段（`format` / `sample_rate` / `channels` / `save_enabled` / `rt_output_enabled` / `stats` / `rt_output` / `level`）。不包含 `pair_code`、本机路径、连接明细和诊断信息。
+- `GET /api/status`（公开精简）：供手机页面与基础健康检查使用，返回 `version` / `platform` / `platform_display` / `title` / `connected`（仅统计已完成配对鉴权的连接，未鉴权连接不计入） / `session_uptime` / `audio_uplink` / `default_input`（仅 `enabled`、`switched`）/ `mouse`（仅 `sensitivity`、`wheel_ratio`、`inertia`）/ `shortcuts` / `ime`（仅 `voice_trigger`、`voice_mode`、`voice_hotkey`）以及白名单化的 `audio` 运行字段（`format` / `sample_rate` / `channels` / `save_enabled` / `rt_output_enabled` / `stats` / `rt_output` / `level`）。不包含 `pair_code`、本机路径、连接明细和诊断信息。
 - `GET /api/local/status`（仅本机看板）：在公开字段基础上增加 `pair_code`、`platform_permission`、`host`、`port`、`audio_routing`（`output_keyword` / `output_device` / `output_running` / `output_enabled` / `output_error` / `input_keyword` / `current_input` / `input_switched` / `auto_switch_input`）、`audio_driver`、`discovery`、`last_instruction` / `last_instruction_time`、`lan_ip`、`https_enabled`、`has_cert`、`tls_bound`、`cert_error`、`startup_error`，并在 `audio` 中附加设备关键字与完整的 `default_input` 状态。非 localhost 请求返回 403。其中 `audio_routing.current_input` 是系统当前默认录音端（输入法实际采音来源），`output_device` 是实时输出实际解析到的设备名，两者与看板「实时链路监控」底部的两列音频去向一一对应。
 - `GET /api/debug`（仅本机）：深度排查用，包含 `config_path`、`base_dir`、`cert_dir`、`cert_pair`、`cert_debug`、`clients`、`startup_log`、`startup_error`、`entry_marks`、`server_id`、`pid`、`module`、`frozen`、`meipass`、`module_file` 等；非 localhost 请求返回 403。
 

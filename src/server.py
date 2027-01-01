@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 import ipaddress
+from urllib.parse import urlsplit
 
 from aiohttp import web, WSMsgType
 
@@ -26,6 +27,52 @@ from .version import APP_VERSION
 
 # 音频结束/持有者异常断线后，等待实时输出尾音播放完的最长时间（秒）
 AUDIO_DRAIN_TIMEOUT = 1.5
+# WebSocket 未鉴权连接超时与配对失败限流参数
+WS_AUTH_TIMEOUT_SECONDS = 8.0
+WS_AUTH_MAX_FAILURES_PER_CONN = 5
+WS_AUTH_FAIL_WINDOW_SECONDS = 60.0
+WS_AUTH_MAX_FAILURES_PER_IP = 20
+WS_AUTH_BLOCK_SECONDS = 60.0
+
+
+def _origin_tuple(origin: str) -> tuple[str, str, int] | None:
+    """把 Origin 规范化为 (scheme, hostname, port)，非法值返回 None。"""
+    raw = str(origin or "").strip()
+    if not raw:
+        return None
+    try:
+        parts = urlsplit(raw)
+        if parts.path not in ("", "/") or parts.query or parts.fragment:
+            return None
+        scheme = (parts.scheme or "").lower()
+        if scheme not in ("http", "https") or not parts.hostname:
+            return None
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, parts.hostname.lower(), int(port)
+
+
+def _host_header_tuple(host_header: str, scheme: str) -> tuple[str, int] | None:
+    """解析 Host 请求头为 (hostname, port)，拒绝带路径或非法端口的伪造值。"""
+    raw = str(host_header or "").strip()
+    if not raw:
+        return None
+    try:
+        parts = urlsplit(f"{scheme}://{raw}")
+        if parts.path not in ("", "/") or parts.query or parts.fragment:
+            return None
+        hostname = parts.hostname
+        port = parts.port
+    except ValueError:
+        return None
+    if not hostname:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return hostname.lower(), int(port)
 
 
 class VobeServer:
@@ -55,6 +102,9 @@ class VobeServer:
         self._ws_count = 0
         self._clients: dict[int, dict[str, Any]] = {}
         self._ws_conns: dict[int, web.WebSocketResponse] = {}
+        self._auth_conn_failures: dict[int, int] = {}
+        self._auth_fail_by_peer: dict[str, list[float]] = {}
+        self._auth_block_until: dict[str, float] = {}
         self._default_input_enabled = bool(cfg.get("audio", {}).get("auto_switch_input", False))
         self._default_input_switched = False
         self._default_input_message = "未启用自动切换"
@@ -222,12 +272,27 @@ class VobeServer:
         mtype = msg.get("type")
 
         if mtype == "auth":
+            self._ensure_auth_guard()
+            peer = self._auth_peer(client_key)
             was_authenticated = session.authenticated
             ok = session.authenticate(msg.get("code", ""), str(self.cfg.get("pair_code", "")))
             if not ok:
+                failures, ip_blocked = self._record_auth_failure(client_key, peer)
                 await self._send(ws, {"type": "auth_result", "ok": False, "token": ""})
-                self.logger.info("配对失败")
+                self.logger.warning(
+                    "配对失败: peer=%s 连续失败=%d%s",
+                    peer or "?", failures, "（来源已临时限流）" if ip_blocked else "",
+                )
+                if ip_blocked or failures >= WS_AUTH_MAX_FAILURES_PER_CONN:
+                    try:
+                        await ws.close(
+                            code=4029 if ip_blocked else 4003,
+                            message=b"too many attempts" if ip_blocked else b"auth failed",
+                        )
+                    except Exception:
+                        pass
                 return
+            self._reset_auth_failures(client_key, peer)
             new_code = str(self.cfg.get("pair_code", ""))
             if not was_authenticated:
                 rotate_enabled = bool(
@@ -488,6 +553,116 @@ class VobeServer:
     def _is_local_request(request: web.Request) -> bool:
         remote = str(request.remote or "")
         return remote in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _trusted_ws_hosts(self) -> set[str]:
+        """可信的 Host 主机名集合，用于阻止 DNS 重绑定访问 WebSocket。"""
+        security = self.cfg.get("security", {}) or {}
+        hosts = {"localhost", "127.0.0.1", "::1"}
+        cert_host = str(security.get("cert_host") or "").strip().lower()
+        if cert_host:
+            hosts.add(cert_host)
+        try:
+            hosts.add(str(self._lan_ip()).lower())
+        except Exception:
+            pass
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, proto=socket.IPPROTO_TCP):
+                addr = info[4][0]
+                if addr:
+                    hosts.add(str(addr).split("%", 1)[0].lower())
+        except Exception:
+            pass
+        for item in security.get("allowed_origins", []) or []:
+            parsed = _origin_tuple(str(item))
+            if parsed:
+                hosts.add(parsed[1])
+        return hosts
+
+    def _ws_origin_allowed(self, request: web.Request) -> bool:
+        """校验 WebSocket 握手的 Host 与 Origin；缺失 Origin 留给非浏览器客户端。"""
+        scheme = str(getattr(request, "scheme", "http") or "http").lower()
+        host_header = str(getattr(request, "host", "") or "")
+        host_pair = _host_header_tuple(host_header, scheme)
+        if host_pair is None:
+            return False
+        hostname, host_port = host_pair
+        if hostname not in self._trusted_ws_hosts():
+            return False
+        headers = getattr(request, "headers", None) or {}
+        raw_origin = headers.get("Origin") if hasattr(headers, "get") else None
+        if raw_origin is None or not str(raw_origin).strip():
+            # 非浏览器客户端（自检/脚本）通常不带 Origin；仍必须通过配对鉴权。
+            return True
+        origin = _origin_tuple(str(raw_origin))
+        if origin is None:
+            return False
+        if origin == (scheme, hostname, host_port):
+            return True
+        allowed_raw = (self.cfg.get("security", {}) or {}).get("allowed_origins", []) or []
+        allowed = {
+            parsed for parsed in (_origin_tuple(str(item)) for item in allowed_raw)
+            if parsed is not None
+        }
+        return origin in allowed
+
+    def _ensure_auth_guard(self) -> None:
+        if not hasattr(self, "_auth_conn_failures"):
+            self._auth_conn_failures = {}
+        if not hasattr(self, "_auth_fail_by_peer"):
+            self._auth_fail_by_peer = {}
+        if not hasattr(self, "_auth_block_until"):
+            self._auth_block_until = {}
+
+    def _auth_peer(self, client_key: int | None) -> str:
+        if client_key is None:
+            return ""
+        info = getattr(self, "_clients", {}).get(client_key, {}) or {}
+        return str(info.get("peer", "") or "")
+
+    def _auth_block_remaining(self, peer: str) -> float:
+        self._ensure_auth_guard()
+        key = str(peer or "")
+        if not key:
+            return 0.0
+        now = time.time()
+        until = float(self._auth_block_until.get(key, 0.0) or 0.0)
+        if until > now:
+            return until - now
+        if until:
+            self._auth_block_until.pop(key, None)
+        return 0.0
+
+    def _record_auth_failure(self, client_key: int | None, peer: str) -> tuple[int, bool]:
+        self._ensure_auth_guard()
+        now = time.time()
+        conn_key = client_key if client_key is not None else -1
+        count = int(self._auth_conn_failures.get(conn_key, 0)) + 1
+        self._auth_conn_failures[conn_key] = count
+        blocked = False
+        key = str(peer or "")
+        if key:
+            recent = [
+                t for t in self._auth_fail_by_peer.get(key, [])
+                if now - t <= WS_AUTH_FAIL_WINDOW_SECONDS
+            ]
+            recent.append(now)
+            if len(recent) >= WS_AUTH_MAX_FAILURES_PER_IP:
+                self._auth_block_until[key] = now + WS_AUTH_BLOCK_SECONDS
+                self._auth_fail_by_peer[key] = []
+                blocked = True
+            else:
+                self._auth_fail_by_peer[key] = recent
+        return count, blocked
+
+    def _reset_auth_failures(self, client_key: int | None, peer: str) -> None:
+        self._ensure_auth_guard()
+        if client_key is not None:
+            self._auth_conn_failures.pop(client_key, None)
+        if peer:
+            self._auth_fail_by_peer.pop(peer, None)
+
+    def _authed_count(self) -> int:
+        return sum(1 for info in getattr(self, "_clients", {}).values() if info.get("authed"))
 
     def _audio_uplink_state(self, viewer_key: int | None = None) -> dict[str, Any]:
         active = self._audio_owner is not None
@@ -814,19 +989,56 @@ class VobeServer:
             self._ime_held = False
 
     async def ws_handler(self, request: web.Request) -> web.WebSocketResponse:
+        peer = str(request.remote or "")
+        headers = getattr(request, "headers", None) or {}
+        origin_header = headers.get("Origin", "") if hasattr(headers, "get") else ""
+        host_header = getattr(request, "host", "")
+        if not self._ws_origin_allowed(request):
+            self.logger.warning(
+                "拒绝 WebSocket 来源: peer=%s origin=%r host=%r", peer, origin_header, host_header
+            )
+            raise web.HTTPForbidden(text="来源校验失败")
+        self._ensure_auth_guard()
+        block_left = self._auth_block_remaining(peer)
+        if block_left > 0:
+            self.logger.warning(
+                "拒绝 WebSocket 连接（鉴权失败次数过多）: peer=%s 剩余 %.0fs", peer, block_left
+            )
+            raise web.HTTPTooManyRequests(text="尝试次数过多，请稍后再试")
+
         # 心跳用于及时发现手机弱网/异常断连，避免录音与按住热键长期悬挂。
         ws = web.WebSocketResponse(heartbeat=10.0)
         await ws.prepare(request)
         session = auth.AuthSession(self.cfg["pair_code"])
         self._ws_count += 1
         self._connect_started_at = time.time()
-        peer = request.remote
         client_key = id(ws)
         self._clients[client_key] = {"peer": peer, "since": time.strftime("%H:%M:%S"), "authed": False}
         self._ws_conns[client_key] = ws
         self.logger.info("设备连接: %s，当前连接数 %d", peer, self._ws_count)
+        auth_deadline = time.monotonic() + WS_AUTH_TIMEOUT_SECONDS
         try:
-            async for msg in ws:
+            while True:
+                if not session.authenticated:
+                    remaining = auth_deadline - time.monotonic()
+                    if remaining <= 0:
+                        self.logger.warning("WebSocket 未鉴权超时: peer=%s", peer)
+                        try:
+                            await ws.close(code=4008, message=b"auth timeout")
+                        except Exception:
+                            pass
+                        break
+                    try:
+                        msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        self.logger.warning("WebSocket 未鉴权超时: peer=%s", peer)
+                        try:
+                            await ws.close(code=4008, message=b"auth timeout")
+                        except Exception:
+                            pass
+                        break
+                else:
+                    msg = await ws.receive()
                 try:
                     if msg.type == WSMsgType.BINARY:
                         session.require_auth()
@@ -840,12 +1052,18 @@ class VobeServer:
                             self._clients[client_key]["authed"] = True
                     elif msg.type == WSMsgType.ERROR:
                         self.logger.warning("WebSocket 错误: %s", ws.exception())
+                    elif msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
+                        break
                 except PermissionError as exc:
                     await self._send(ws, {"type": "error", "message": str(exc)})
                 except Exception as exc:
                     self.logger.exception("消息处理异常: %s", exc)
                     await self._send(ws, {"type": "error", "message": "内部错误"})
+                if getattr(ws, "closed", False):
+                    break
         finally:
+            self._ensure_auth_guard()
+            self._auth_conn_failures.pop(client_key, None)
             self._ws_conns.pop(client_key, None)
             self._clients.pop(client_key, None)
             self._ws_count -= 1
@@ -877,7 +1095,7 @@ class VobeServer:
             "platform": self.backend.platform_name,
             "platform_display": self.backend.display_name,
             "title": self.cfg["web"].get("title", "VOBE"),
-            "connected": self._ws_count,
+            "connected": self._authed_count(),
             "session_uptime": self._status_uptime(),
             "audio": {
                 "format": audio_cfg.get("format", "webm_opus"),
