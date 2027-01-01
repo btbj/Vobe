@@ -34,8 +34,10 @@ COLORS = {
     "canvas": "#0A0B0E",
     "base": "#121417",
     "surface": "#1C1F24",
+    "panel": "#15181D",
     "hover": "#252930",
     "border": "#2A2F36",
+    "border_strong": "#343B45",
     "topbar": "#16191D",
     "cyan": "#00E5FF",
     "green": "#10B981",
@@ -49,17 +51,25 @@ COLORS = {
 
 FONT_SANS = "Segoe UI"
 FONT_MONO = "Consolas"
+APP_VERSION = "v1.4.0"
 
 
 class Card(tk.Frame):
-    """看板卡片容器：深色表面 + 细描边。"""
+    """看板卡片容器：深色表面 + 细描边 + Lucide 标题图标。"""
 
-    def __init__(self, parent: tk.Widget, title: str, **kwargs: Any) -> None:
+    def __init__(self, parent: tk.Widget, title: str, icon: str = "circle",
+                 **kwargs: Any) -> None:
         super().__init__(parent, bg=COLORS["surface"], highlightbackground=COLORS["border"],
                          highlightthickness=1, **kwargs)
-        self.title = tk.Label(self, text=title, bg=COLORS["surface"], fg=COLORS["text_secondary"],
+        head = tk.Frame(self, bg=COLORS["surface"])
+        head.pack(fill="x", padx=16, pady=(12, 8))
+        photo = ImageTk.PhotoImage(icon_set.render_pillow(icon, size=15, color=COLORS["text_secondary"]))
+        self._title_icon = tk.Label(head, bg=COLORS["surface"], image=photo)
+        self._title_icon.image = photo  # type: ignore[attr-defined]
+        self._title_icon.pack(side="left", padx=(0, 8))
+        self.title = tk.Label(head, text=title, bg=COLORS["surface"], fg=COLORS["text"],
                               font=(FONT_SANS, 10, "bold"), anchor="w")
-        self.title.pack(anchor="w", padx=16, pady=(10, 8))
+        self.title.pack(side="left")
         self.body = tk.Frame(self, bg=COLORS["surface"], **kwargs)
         self.body.pack(fill="both", expand=True, padx=16, pady=(0, 10))
 
@@ -240,123 +250,159 @@ class VobeDashboard:
         self._build_right_panel(body)
 
     def _build_topbar(self) -> None:
-        topbar = tk.Frame(self.root, bg=COLORS["topbar"], height=54)
+        topbar = tk.Frame(self.root, bg=COLORS["topbar"], height=56)
         topbar.pack(side="top", fill="x")
         topbar.pack_propagate(False)
 
         brand = tk.Frame(topbar, bg=COLORS["topbar"])
         brand.pack(side="left", padx=24)
-        self.service_dot = tk.Label(brand, text="●", bg=COLORS["topbar"], fg=COLORS["green"],
-                                     font=(FONT_SANS, 14))
-        self.service_dot.pack(side="left", padx=(0, 8))
+        logo = self._icon(brand, "audio-lines", 20, COLORS["cyan"], COLORS["topbar"])
+        logo.pack(side="left", padx=(0, 10))
         tk.Label(brand, text="VOBE", bg=COLORS["topbar"], fg=COLORS["text"],
                  font=(FONT_SANS, 17, "bold")).pack(side="left")
-        self.service_label = tk.Label(brand, text="● 服务运行中", bg=COLORS["topbar"],
+        self._svc_dot = self._icon(brand, "circle", 9, COLORS["green"], COLORS["topbar"], stroke=3.0)
+        self._svc_dot.pack(side="left", padx=(18, 6))
+        self.service_label = tk.Label(brand, text="服务运行中", bg=COLORS["topbar"],
                                       fg=COLORS["green"], font=(FONT_SANS, 10))
-        self.service_label.pack(side="left", padx=16)
+        self.service_label.pack(side="left")
 
         meta = tk.Frame(topbar, bg=COLORS["topbar"])
         meta.pack(side="right", padx=24)
-        self.platform_label = tk.Label(meta, text="--", bg=COLORS["topbar"], fg=COLORS["text_secondary"],
-                                       font=(FONT_MONO, 10))
-        self.platform_label.pack(side="right", padx=12)
-        tk.Label(meta, text="v1.3.0", bg=COLORS["topbar"], fg=COLORS["text_secondary"],
-                 font=(FONT_MONO, 10)).pack(side="right", padx=12)
+
+        plat_chip = tk.Frame(meta, bg=COLORS["hover"])
+        plat_chip.pack(side="right")
+        self._plat_icon = self._icon(plat_chip, "monitor", 13, COLORS["text_secondary"], COLORS["hover"])
+        self._plat_icon.pack(side="left", padx=(10, 6), pady=5)
+        self.platform_label = tk.Label(plat_chip, text="--", bg=COLORS["hover"],
+                                       fg=COLORS["text"], font=(FONT_SANS, 9))
+        self.platform_label.pack(side="left", padx=(0, 10), pady=5)
+
+        tk.Label(meta, text=APP_VERSION, bg=COLORS["topbar"], fg=COLORS["text_secondary"],
+                 font=(FONT_MONO, 10)).pack(side="right", padx=14)
 
     def _build_left_card(self, body: tk.Frame) -> None:
-        left = Card(body, "扫码连接入口")
+        left = Card(body, "扫码连接入口", icon="qr-code")
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
 
-        self.qr_canvas = tk.Canvas(left.body, width=200, height=200, bg="#FFFFFF",
+        qr_frame = tk.Frame(left.body, bg="#FFFFFF", highlightthickness=0)
+        qr_frame.pack(pady=(0, 14), anchor="n")
+        self.qr_canvas = tk.Canvas(qr_frame, width=200, height=200, bg="#FFFFFF",
                                    highlightthickness=0)
-        self.qr_canvas.pack(pady=(0, 14), anchor="n")
+        self.qr_canvas.pack(padx=8, pady=8)
 
-        url_row = tk.Frame(left.body, bg=COLORS["base"], highlightbackground=COLORS["border"],
+        url_row = tk.Frame(left.body, bg=COLORS["panel"], highlightbackground=COLORS["border"],
                            highlightthickness=1)
         url_row.pack(fill="x", pady=(0, 12))
-        self.url_label = tk.Label(url_row, text="--", bg=COLORS["base"], fg=COLORS["text"],
+        self._url_icon = self._icon(url_row, "link", 13, COLORS["text_secondary"], COLORS["panel"])
+        self._url_icon.pack(side="left", padx=(10, 6), pady=10)
+        self.url_label = tk.Label(url_row, text="--", bg=COLORS["panel"], fg=COLORS["text"],
                                   font=(FONT_MONO, 10))
-        self.url_label.pack(side="left", padx=10, pady=10)
-        self.open_btn = tk.Button(url_row, text="打开", bg=COLORS["hover"], fg=COLORS["cyan"],
-                                  relief="flat", padx=8, command=self.open_url)
-        self.open_btn.pack(side="right", padx=(0, 8))
-        self.copy_btn = tk.Button(url_row, text="复制", bg=COLORS["hover"], fg=COLORS["cyan"],
-                                  relief="flat", padx=8, command=self.copy_url)
-        self.copy_btn.pack(side="right", padx=8)
+        self.url_label.pack(side="left", pady=10)
+        self.open_btn = self._icon_button(url_row, "打开", "external-link", self.open_url,
+                                          fg=COLORS["cyan"], bg=COLORS["hover"], size=12)
+        self.open_btn.pack(side="right", padx=(0, 8), pady=6)
+        self.copy_btn = self._icon_button(url_row, "复制", "copy", self.copy_url,
+                                          fg=COLORS["cyan"], bg=COLORS["hover"], size=12)
+        self.copy_btn.pack(side="right", padx=(0, 6), pady=6)
 
-        pair_box = tk.Frame(left.body, bg="#171E22", highlightbackground=COLORS["cyan"],
+        pair_box = tk.Frame(left.body, bg="#101B1F", highlightbackground=COLORS["cyan"],
                             highlightthickness=1)
         pair_box.pack(fill="x", pady=(0, 12))
-        tk.Label(pair_box, text="6 位配对码（鉴权用）", bg="#171E22", fg=COLORS["text_secondary"],
-                 font=(FONT_SANS, 10)).pack(pady=(10, 4))
-        self.pair_label = tk.Label(pair_box, text="------", bg="#171E22", fg=COLORS["cyan"],
+        pair_head = tk.Frame(pair_box, bg="#101B1F")
+        pair_head.pack(pady=(10, 4))
+        pk = self._icon(pair_head, "key-round", 12, COLORS["text_secondary"], "#101B1F")
+        pk.pack(side="left", padx=(0, 6))
+        tk.Label(pair_head, text="6 位配对码 · 鉴权用", bg="#101B1F", fg=COLORS["text_secondary"],
+                 font=(FONT_SANS, 10)).pack(side="left")
+        self.pair_label = tk.Label(pair_box, text="------", bg="#101B1F", fg=COLORS["cyan"],
                                    font=(FONT_MONO, 24, "bold"))
         self.pair_label.pack(pady=(0, 10))
 
-        self.nic_label = tk.Label(left.body, text="当前网卡：--", bg=COLORS["surface"],
+        nic_row = tk.Frame(left.body, bg=COLORS["surface"])
+        nic_row.pack(anchor="w")
+        nk = self._icon(nic_row, "wifi", 13, COLORS["text_secondary"], COLORS["surface"])
+        nk.pack(side="left", padx=(0, 6))
+        self.nic_label = tk.Label(nic_row, text="当前网卡：--", bg=COLORS["surface"],
                                   fg=COLORS["text_secondary"], font=(FONT_MONO, 10), anchor="w")
-        self.nic_label.pack(anchor="w")
+        self.nic_label.pack(side="left")
 
     def _build_right_panel(self, body: tk.Frame) -> None:
         right = tk.Frame(body, bg=COLORS["base"])
         right.grid(row=0, column=1, sticky="nsew")
         right.rowconfigure(1, weight=1)
 
-        monitor = Card(right, "实时链路监控")
+        monitor = Card(right, "实时链路监控", icon="activity")
         monitor.pack(fill="x", pady=(0, 16))
         metrics = tk.Frame(monitor.body, bg=COLORS["surface"])
         metrics.pack(fill="x")
         metrics.columnconfigure((0, 1, 2), weight=1, uniform="metric")
 
-        self.conn_value, self.conn_sub = self._metric_card(metrics, 0, "手机端连接状态")
-        self.audio_value, self.audio_sub = self._metric_card(metrics, 1, "音频上行状态")
-        self.last_value, self.last_sub = self._metric_card(metrics, 2, "最近键鼠指令")
+        self.conn_value, self.conn_sub, self.conn_dot = self._metric_card(
+            metrics, 0, "手机端连接状态", "smartphone")
+        self.audio_value, self.audio_sub, self.audio_dot = self._metric_card(
+            metrics, 1, "音频上行状态", "audio-lines")
+        self.last_value, self.last_sub, self.last_dot = self._metric_card(
+            metrics, 2, "最近键鼠指令", "keyboard")
 
         self._build_driver_card(right)
 
-        config_card = Card(right, "快捷配置（config.json）")
+        config_card = Card(right, "快捷配置（config.json）", icon="sliders-horizontal")
         config_card.pack(fill="x")
         grid = tk.Frame(config_card.body, bg=COLORS["surface"])
         grid.pack(fill="x")
         grid.columnconfigure((0, 1), weight=1)
-        self.sensitivity_label = self._config_row(grid, 0, 0, "鼠标灵敏度", "范围 0.2 - 3.0")
+        self.sensitivity_label = self._config_row(grid, 0, 0, "鼠标灵敏度", "范围 0.2 - 3.0", "gauge")
         self.hotkey_label = self._hotkey_row(grid, 0, 1)
-        self.save_label = self._config_row(grid, 1, 0, "音频本地落盘", "./recordings/")
-        self.device_label = self._config_row(grid, 1, 1, "默认麦克风切换", "一期默认关闭")
+        self.save_label = self._config_row(grid, 1, 0, "音频本地落盘", "./recordings/", "save")
+        self.device_label = self._config_row(grid, 1, 1, "默认麦克风切换", "一期默认关闭", "mic")
 
-    def _metric_card(self, parent: tk.Frame, col: int, title: str) -> tuple[tk.Label, tk.Label]:
-        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"],
-                        highlightthickness=1, padx=12, pady=8)
+    def _metric_card(self, parent: tk.Frame, col: int, title: str,
+                     icon: str) -> tuple[tk.Label, tk.Label, tk.Label]:
+        card = tk.Frame(parent, bg=COLORS["panel"], highlightbackground=COLORS["border"],
+                        highlightthickness=1, padx=12, pady=9)
         card.grid(row=0, column=col, sticky="nsew", padx=(0, 10) if col < 2 else 0)
-        tk.Label(card, text=title, bg=COLORS["base"], fg=COLORS["text_secondary"],
-                 font=(FONT_SANS, 10)).pack(anchor="w")
-        value = tk.Label(card, text="—", bg=COLORS["base"], fg=COLORS["text"],
+        head = tk.Frame(card, bg=COLORS["panel"])
+        head.pack(anchor="w", fill="x")
+        ic = self._icon(head, icon, 13, COLORS["text_secondary"], COLORS["panel"])
+        ic.pack(side="left", padx=(0, 6))
+        tk.Label(head, text=title, bg=COLORS["panel"], fg=COLORS["text_secondary"],
+                 font=(FONT_SANS, 9)).pack(side="left")
+        value_row = tk.Frame(card, bg=COLORS["panel"])
+        value_row.pack(anchor="w", pady=(8, 0))
+        dot = tk.Label(value_row, bg=COLORS["panel"])
+        dot.pack(side="left", padx=(0, 6))
+        value = tk.Label(value_row, text="—", bg=COLORS["panel"], fg=COLORS["text"],
                          font=(FONT_SANS, 13, "bold"))
-        value.pack(anchor="w", pady=(6, 0))
-        sub = tk.Label(card, text="", bg=COLORS["base"], fg=COLORS["text_secondary"],
+        value.pack(side="left")
+        sub = tk.Label(card, text="", bg=COLORS["panel"], fg=COLORS["text_secondary"],
                        font=(FONT_MONO, 9))
         sub.pack(anchor="w", pady=(6, 0))
-        return value, sub
+        return value, sub, dot
 
-    def _config_row(self, parent: tk.Frame, row: int, col: int, label: str, sub: str) -> tk.Label:
-        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"],
-                        highlightthickness=1, padx=12, pady=8)
+    def _config_row(self, parent: tk.Frame, row: int, col: int, label: str, sub: str,
+                    icon: str = "circle") -> tk.Label:
+        card = tk.Frame(parent, bg=COLORS["panel"], highlightbackground=COLORS["border"],
+                        highlightthickness=1, padx=12, pady=9)
         card.grid(row=row, column=col, sticky="nsew",
                   pady=(0, 8) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
-        tk.Label(card, text=label, bg=COLORS["base"], fg=COLORS["text"],
-                 font=(FONT_SANS, 11)).pack(anchor="w")
-        tk.Label(card, text=sub, bg=COLORS["base"], fg=COLORS["text_secondary"],
-                 font=(FONT_SANS, 9)).pack(anchor="w", pady=(2, 0))
-        value = tk.Label(card, text="--", bg=COLORS["base"], fg=COLORS["cyan"],
+        head = tk.Frame(card, bg=COLORS["panel"])
+        head.pack(anchor="w", fill="x")
+        ic = self._icon(head, icon, 13, COLORS["text_secondary"], COLORS["panel"])
+        ic.pack(side="left", padx=(0, 6))
+        tk.Label(head, text=label, bg=COLORS["panel"], fg=COLORS["text"],
+                 font=(FONT_SANS, 11)).pack(side="left")
+        tk.Label(card, text=sub, bg=COLORS["panel"], fg=COLORS["text_secondary"],
+                 font=(FONT_SANS, 9)).pack(anchor="w", pady=(3, 0))
+        value = tk.Label(card, text="--", bg=COLORS["panel"], fg=COLORS["cyan"],
                          font=(FONT_MONO, 11, "bold"))
         value.pack(anchor="e")
         return value
 
     _DRIVER_STATES = {
-        "ready": (COLORS["green"], "● 已就绪"),
-        "partial": (COLORS["amber"], "● 部分匹配"),
-        "missing": (COLORS["red"], "● 未安装"),
-        "unsupported": (COLORS["text_disabled"], "● 平台不支持"),
+        "ready": (COLORS["green"], "已就绪"),
+        "partial": (COLORS["amber"], "部分匹配"),
+        "missing": (COLORS["red"], "未安装"),
+        "unsupported": (COLORS["text_disabled"], "平台不支持"),
     }
     _PLATFORM_TAGS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
     _DIAG_PLATFORM_TAGS = {"windows": "Win", "macos": "macOS", "linux": "Linux"}
@@ -370,31 +416,35 @@ class VobeDashboard:
 
     def _build_driver_card(self, parent: tk.Frame) -> None:
         """本地驱动卡片：只展示当前平台的声卡桥接组件状态。"""
-        card = Card(parent, "本地驱动 · 声卡桥接")
+        card = Card(parent, "本地驱动 · 声卡桥接", icon="hard-drive-download")
         card.pack(fill="x", pady=(0, 16))
-        row = tk.Frame(card.body, bg=COLORS["base"], highlightbackground=COLORS["border"],
+        row = tk.Frame(card.body, bg=COLORS["panel"], highlightbackground=COLORS["border"],
                        highlightthickness=1)
         row.pack(fill="x")
-        left = tk.Frame(row, bg=COLORS["base"])
+        left = tk.Frame(row, bg=COLORS["panel"])
         left.pack(side="left", fill="x", expand=True, padx=12, pady=12)
-        self.driver_icon = tk.Label(left, bg=COLORS["base"])
+        self.driver_icon = tk.Label(left, bg=COLORS["panel"])
         self.driver_icon.pack(side="left", padx=(0, 12))
-        self._driver_icon_photo = self._render_icon_photo("headphones", 20, COLORS["text_secondary"])
+        self._driver_icon_photo = self._render_icon_photo("headphones", 22, COLORS["cyan"])
         self.driver_icon.configure(image=self._driver_icon_photo)
-        col = tk.Frame(left, bg=COLORS["base"])
+        col = tk.Frame(left, bg=COLORS["panel"])
         col.pack(side="left", fill="x")
-        self.driver_name_label = tk.Label(col, text="—", bg=COLORS["base"], fg=COLORS["text"],
+        self.driver_name_label = tk.Label(col, text="—", bg=COLORS["panel"], fg=COLORS["text"],
                                           font=(FONT_SANS, 12, "bold"), anchor="w")
         self.driver_name_label.pack(anchor="w")
-        self.driver_sub_label = tk.Label(col, text="", bg=COLORS["base"], fg=COLORS["text_secondary"],
+        self.driver_sub_label = tk.Label(col, text="", bg=COLORS["panel"], fg=COLORS["text_secondary"],
                                          font=(FONT_MONO, 9), anchor="w", wraplength=320)
         self.driver_sub_label.pack(anchor="w", pady=(2, 0))
-        right_col = tk.Frame(row, bg=COLORS["base"])
+        right_col = tk.Frame(row, bg=COLORS["panel"])
         right_col.pack(side="right", padx=(0, 12))
-        self.driver_badge = tk.Label(right_col, text="", bg=COLORS["base"],
+        badge_row = tk.Frame(right_col, bg=COLORS["panel"])
+        badge_row.pack(anchor="e")
+        self.driver_badge_dot = tk.Label(badge_row, bg=COLORS["panel"])
+        self.driver_badge_dot.pack(side="left", padx=(0, 6))
+        self.driver_badge = tk.Label(badge_row, text="", bg=COLORS["panel"],
                                      font=(FONT_SANS, 11, "bold"))
-        self.driver_badge.pack(anchor="e")
-        self.driver_action = tk.Frame(right_col, bg=COLORS["base"])
+        self.driver_badge.pack(side="left")
+        self.driver_action = tk.Frame(right_col, bg=COLORS["panel"])
         self.driver_action.pack(anchor="e", pady=(8, 0))
         self.driver_hint_label = tk.Label(card.body, text="", bg=COLORS["surface"],
                                           fg=COLORS["text_secondary"], font=(FONT_SANS, 9),
@@ -403,20 +453,24 @@ class VobeDashboard:
 
     def _hotkey_row(self, parent: tk.Frame, row: int, col: int) -> tk.Label:
         """快捷配置区：语音输入法热键选项，点击卡片弹出编辑框热修改。"""
-        card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["cyan"],
-                        highlightthickness=1, padx=12, pady=8)
+        card = tk.Frame(parent, bg=COLORS["panel"], highlightbackground=COLORS["cyan"],
+                        highlightthickness=1, padx=12, pady=9)
         card.grid(row=row, column=col, sticky="nsew",
                   pady=(0, 8) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
-        title = tk.Label(card, text="语音输入法热键", bg=COLORS["base"], fg=COLORS["text"],
+        head = tk.Frame(card, bg=COLORS["panel"])
+        head.pack(anchor="w", fill="x")
+        ic = self._icon(head, "audio-lines", 13, COLORS["cyan"], COLORS["panel"])
+        ic.pack(side="left", padx=(0, 6))
+        title = tk.Label(head, text="语音输入法热键", bg=COLORS["panel"], fg=COLORS["text"],
                          font=(FONT_SANS, 11))
-        title.pack(anchor="w")
-        hint = tk.Label(card, text="点击修改 · 保存即生效", bg=COLORS["base"],
+        title.pack(side="left")
+        hint = tk.Label(card, text="点击修改 · 保存即生效", bg=COLORS["panel"],
                         fg=COLORS["text_secondary"], font=(FONT_SANS, 9))
-        hint.pack(anchor="w", pady=(2, 0))
-        value = tk.Label(card, text="--", bg=COLORS["base"], fg=COLORS["cyan"],
+        hint.pack(anchor="w", pady=(3, 0))
+        value = tk.Label(card, text="--", bg=COLORS["panel"], fg=COLORS["cyan"],
                          font=(FONT_MONO, 11, "bold"))
         value.pack(anchor="e")
-        for widget in (card, title, hint, value):
+        for widget in (card, head, ic, title, hint, value):
             widget.configure(cursor="hand2")
             widget.bind("<Button-1>", lambda _e: self.open_hotkey_dialog())
         return value
@@ -593,10 +647,12 @@ class VobeDashboard:
         header = tk.Frame(log_box, bg=COLORS["log"])
         header.pack(fill="x", padx=24, pady=(10, 0))
 
-        self._arrow_label = tk.Label(
-            header, text="▸" if self._log_collapsed else "▾",
-            bg=COLORS["log"], fg=COLORS["text_secondary"], font=(FONT_SANS, 10))
+        self._arrow_label = self._icon(
+            header, "chevron-right" if self._log_collapsed else "chevron-down",
+            16, COLORS["text_secondary"], COLORS["log"])
         self._arrow_label.pack(side="left")
+        self._log_icon = self._icon(header, "scroll-text", 15, COLORS["text_secondary"], COLORS["log"])
+        self._log_icon.pack(side="left", padx=(8, 0))
         self._log_title = tk.Label(
             header, text="诊断日志", bg=COLORS["log"], fg=COLORS["text"],
             font=(FONT_SANS, 10, "bold"))
@@ -608,22 +664,17 @@ class VobeDashboard:
 
         summary = tk.Frame(header, bg=COLORS["log"])
         summary.pack(side="right")
-        self._sum_ok = tk.Label(summary, text="● 0 正常", bg=COLORS["log"], fg=COLORS["green"],
-                                font=(FONT_SANS, 9))
-        self._sum_ok.pack(side="right", padx=(12, 0))
-        self._sum_warn = tk.Label(summary, text="● 0 告警", bg=COLORS["log"], fg=COLORS["amber"],
-                                  font=(FONT_SANS, 9))
-        self._sum_warn.pack(side="right", padx=(12, 0))
-        self._sum_error = tk.Label(summary, text="● 0 异常", bg=COLORS["log"], fg=COLORS["red"],
-                                   font=(FONT_SANS, 9))
-        self._sum_error.pack(side="right", padx=(12, 0))
-        self._toggle_btn = tk.Button(
-            header, text="展开" if self._log_collapsed else "折叠",
-            bg=COLORS["hover"], fg=COLORS["cyan"], relief="flat", padx=10,
-            command=self._toggle_log_drawer)
+        self._sum_error = self._sum_item(summary, "0 异常", COLORS["red"])
+        self._sum_warn = self._sum_item(summary, "0 告警", COLORS["amber"])
+        self._sum_ok = self._sum_item(summary, "0 正常", COLORS["green"])
+        self._toggle_btn = self._icon_button(
+            header, "展开" if self._log_collapsed else "折叠",
+            "chevron-down" if self._log_collapsed else "chevron-up",
+            self._toggle_log_drawer, fg=COLORS["cyan"], bg=COLORS["hover"], size=12)
         self._toggle_btn.pack(side="right", padx=(16, 0))
 
-        for widget in (header, self._arrow_label, self._log_title, self._log_sub):
+        for widget in (header, self._arrow_label, self._log_icon, self._log_title, self._log_sub):
+            widget.configure(cursor="hand2")
             widget.bind("<Button-1>", lambda _e: self._toggle_log_drawer())
 
         self._log_body = tk.Frame(log_box, bg=COLORS["log"])
@@ -636,6 +687,8 @@ class VobeDashboard:
         strip.pack(fill="x", pady=(10, 0))
         head = tk.Frame(strip, bg=COLORS["log"])
         head.pack(fill="x")
+        li = self._icon(head, "list-checks", 15, COLORS["cyan"], COLORS["log"])
+        li.pack(side="left", padx=(0, 6))
         tk.Label(head, text="链路自检", bg=COLORS["log"], fg=COLORS["text"],
                  font=(FONT_SANS, 10, "bold")).pack(side="left")
         tk.Label(head, text="悬停查看详情 · 仅观测不阻断主流程", bg=COLORS["log"],
@@ -647,6 +700,16 @@ class VobeDashboard:
         if self._log_collapsed:
             self._log_body.pack_forget()
 
+    def _sum_item(self, parent: tk.Frame, text: str, color: str) -> tk.Label:
+        """抽屉头部的统计项：圆点位图 + 计数文本。"""
+        box = tk.Frame(parent, bg=COLORS["log"])
+        box.pack(side="right", padx=(12, 0))
+        dot = tk.Label(box, bg=COLORS["log"], image=self._dot_photo(color, 7))
+        dot.pack(side="left", padx=(0, 5))
+        lbl = tk.Label(box, text=text, bg=COLORS["log"], fg=color, font=(FONT_SANS, 9))
+        lbl.pack(side="left")
+        return lbl
+
     def _toggle_log_drawer(self) -> None:
         """折叠 / 展开日志抽屉，偏好写入 config.json。"""
         self._log_collapsed = not self._log_collapsed
@@ -654,10 +717,18 @@ class VobeDashboard:
             self._log_body.pack_forget()
         else:
             self._log_body.pack(fill="both", expand=True)
-        self._arrow_label.configure(text="▸" if self._log_collapsed else "▾")
+        arrow_photo = self._render_icon_photo(
+            "chevron-right" if self._log_collapsed else "chevron-down",
+            16, COLORS["text_secondary"])
+        self._arrow_label.configure(image=arrow_photo)
+        self._arrow_label.image = arrow_photo  # type: ignore[attr-defined]
         self._log_sub.configure(
             text="已折叠 · 点击标题栏展开" if self._log_collapsed else "已过滤高频 mouse_move 坐标")
-        self._toggle_btn.configure(text="展开" if self._log_collapsed else "折叠")
+        toggle_photo = self._render_icon_photo(
+            "chevron-down" if self._log_collapsed else "chevron-up", 12, COLORS["cyan"])
+        self._toggle_btn.configure(text="展开" if self._log_collapsed else "折叠",
+                                   image=toggle_photo)
+        self._toggle_btn.image = toggle_photo  # type: ignore[attr-defined]
         try:
             self.cfg.setdefault("dashboard", {})["log_collapsed"] = self._log_collapsed
             config.save_config(self.cfg)
@@ -788,24 +859,29 @@ class VobeDashboard:
 
         connected = int(self.status.get("connected", 0)) > 0
         if connected:
-            self.conn_value.configure(text="● 已连接", fg=COLORS["green"])
+            self.conn_value.configure(text="已连接", fg=COLORS["green"])
+            self.conn_dot.configure(image=self._dot_photo(COLORS["green"], 9))
             self.conn_sub.configure(text=f"{ip} · {self.status.get('session_uptime', '本次会话')}")
         else:
-            self.conn_value.configure(text="● 未连接", fg=COLORS["red"])
+            self.conn_value.configure(text="未连接", fg=COLORS["red"])
+            self.conn_dot.configure(image=self._dot_photo(COLORS["red"], 9))
             self.conn_sub.configure(text="等待手机接入")
 
         stats = self.status.get("audio", {}).get("stats", {})
         frames = int(stats.get("frames", 0))
         if frames > 0:
-            self.audio_value.configure(text="● 采集中", fg=COLORS["amber"])
+            self.audio_value.configure(text="采集中", fg=COLORS["amber"])
+            self.audio_dot.configure(image=self._dot_photo(COLORS["amber"], 9))
         else:
-            self.audio_value.configure(text="● 待机", fg=COLORS["text_disabled"])
+            self.audio_value.configure(text="待机", fg=COLORS["text_disabled"])
+            self.audio_dot.configure(image=self._dot_photo(COLORS["text_disabled"], 9))
         self.audio_sub.configure(text=f"WebM/Opus · {frames} 分片")
 
         cert_error = self.status.get("cert_error")
         if cert_error:
             self.append_log(f"证书生成失败: {cert_error}")
         self.last_value.configure(text=str(self.status.get("last_instruction", "—")))
+        self.last_dot.configure(image=self._dot_photo(COLORS["cyan"], 9))
         self.last_sub.configure(text=self.status.get("last_instruction_time") or "暂无记录")
 
         mouse = self.status.get("mouse", {})
@@ -866,15 +942,18 @@ class VobeDashboard:
         tag = self._PLATFORM_TAGS.get(platform, platform)
         self.driver_name_label.configure(text=f"{name} · {tag}")
 
-        matched = driver.get("matched") or []
-        endpoints = driver.get("endpoints") or []
-        self.driver_sub_label.configure(
-            text="端点：" + " · ".join(matched) if matched else "期望端点：" + " / ".join(endpoints)
-        )
+        matched = self._compact_names(driver.get("matched") or [])
+        endpoints = self._compact_names(driver.get("endpoints") or [])
+        if matched:
+            sub_text = "端点：" + matched
+        else:
+            sub_text = "期望端点：" + endpoints
+        self.driver_sub_label.configure(text=sub_text)
 
         state = str(driver.get("state") or "missing")
         color, text = self._DRIVER_STATES.get(state, self._DRIVER_STATES["missing"])
         self.driver_badge.configure(text=text, fg=color)
+        self.driver_badge_dot.configure(image=self._dot_photo(color, 9))
 
         for widget in self.driver_action.winfo_children():
             widget.destroy()
@@ -885,32 +964,48 @@ class VobeDashboard:
 
         if state == "ready" and uninstall.get("supported"):
             if uninstall.get("kind") == "command":
-                tk.Button(
-                    self.driver_action, text=uninstall.get("label") or "复制卸载命令",
-                    bg=COLORS["hover"], fg=COLORS["cyan"], relief="flat", padx=10,
-                    command=lambda: self.copy_uninstall_cmd(driver),
+                self._icon_button(
+                    self.driver_action, uninstall.get("label") or "复制卸载命令", "copy",
+                    lambda: self.copy_uninstall_cmd(driver),
+                    fg=COLORS["cyan"], bg=COLORS["hover"], size=12,
                 ).pack(side="right")
             else:
-                tk.Button(
-                    self.driver_action, text=uninstall.get("label") or "卸载",
-                    bg=COLORS["hover"], fg=COLORS["red"], relief="flat", padx=10,
-                    command=self.confirm_uninstall_driver,
+                self._icon_button(
+                    self.driver_action, uninstall.get("label") or "卸载", "trash-2",
+                    self.confirm_uninstall_driver,
+                    fg=COLORS["red"], bg=COLORS["hover"], size=12,
                 ).pack(side="right")
         elif state in ("missing", "partial"):
             if guide_cmd:
-                tk.Button(
-                    self.driver_action, text="复制命令", bg=COLORS["hover"], fg=COLORS["cyan"],
-                    relief="flat", padx=10,
-                    command=lambda: self.copy_guide_cmd(driver),
+                self._icon_button(
+                    self.driver_action, "复制命令", "copy",
+                    lambda: self.copy_guide_cmd(driver),
+                    fg=COLORS["cyan"], bg=COLORS["hover"], size=12,
                 ).pack(side="right", padx=(0, 8))
             if guide_url:
-                tk.Button(
-                    self.driver_action, text="前往下载 ↗", bg=COLORS["hover"], fg=COLORS["cyan"],
-                    relief="flat", padx=10,
-                    command=lambda: self.open_guide_url(driver),
+                self._icon_button(
+                    self.driver_action, "前往下载", "download",
+                    lambda: self.open_guide_url(driver),
+                    fg=COLORS["cyan"], bg=COLORS["hover"], size=12,
                 ).pack(side="right")
 
-        self.driver_hint_label.configure(text=str(driver.get("message") or ""))
+        hint_text = str(driver.get("message") or "")
+        if len(hint_text) > 42:
+            hint_text = hint_text[:41] + "…"
+        self.driver_hint_label.configure(text=hint_text)
+
+    @staticmethod
+    def _compact_names(items: list[Any], limit: int = 2) -> str:
+        """去重并压缩端点列表，最多展示 limit 个，避免设备枚举重复项撑高卡片。"""
+        seen: list[str] = []
+        for item in items:
+            text = str(item)
+            if text and text not in seen:
+                seen.append(text)
+        head = " · ".join(seen[:limit])
+        if len(seen) > limit:
+            head += f" 等 {len(seen)} 个"
+        return head
 
     def open_guide_url(self, driver: dict[str, Any]) -> None:
         url = driver.get("guide_url")
@@ -1037,7 +1132,7 @@ class VobeDashboard:
             tls_state, tls_value = "off", "未启用 TLS"
         add("tls", "TLS 绑定", tls_state, tls_value,
             "SSL 上下文需绑定到监听站点；红态常见 WRONG_VERSION_NUMBER / 协议错配。",
-            ["windows", "macos", "linux"], "lock")
+            ["windows", "macos", "linux"], "lock-keyhole")
 
         scheme = "https" if https else "http"
         add("scheme", "协议一致", "ok" if st.get("https_enabled") == https else "warn",
@@ -1155,9 +1250,9 @@ class VobeDashboard:
         warn = sum(1 for i in items if i["state"] == "warn")
         error = sum(1 for i in items if i["state"] == "error")
         off_info = sum(1 for i in items if i["state"] in ("off", "info"))
-        self._sum_ok.configure(text=f"● {ok + off_info} 正常")
-        self._sum_warn.configure(text=f"● {warn} 告警")
-        self._sum_error.configure(text=f"● {error} 异常")
+        self._sum_ok.configure(text=f"{ok + off_info} 正常")
+        self._sum_warn.configure(text=f"{warn} 告警")
+        self._sum_error.configure(text=f"{error} 异常")
 
         order = {"error": 0, "warn": 1, "off": 2, "info": 3, "ok": 4}
         items_sorted = sorted(items, key=lambda i: order.get(i["state"], 9))
@@ -1182,29 +1277,66 @@ class VobeDashboard:
         for c in range(cols):
             self._strip_grid.columnconfigure(c, weight=1)
 
-    def _render_icon_photo(self, key: str, size: int, color: str) -> ImageTk.PhotoImage:
-        """渲染统一扁平图标为 Tkinter 可用的位图。"""
-        image = icon_set.render_pillow(key, size=size, color=color)
+    # ---- Lucide 图标渲染辅助 ----
+    def _render_icon_photo(self, key: str, size: int, color: str,
+                           stroke: float = 2.0) -> ImageTk.PhotoImage:
+        """把 Lucide 图标栅格化为 Tkinter 可用的位图（带缓存）。"""
+        image = icon_set.render_pillow(key, size=size, color=color, stroke=stroke)
         return ImageTk.PhotoImage(image)
 
+    def _icon(self, parent: tk.Widget, key: str, size: int, color: str, bg: str,
+              stroke: float = 2.0) -> tk.Label:
+        """创建带 Lucide 图标的 Label，并把位图引用挂在控件上防回收。"""
+        photo = self._render_icon_photo(key, size, color, stroke)
+        lbl = tk.Label(parent, bg=bg, image=photo, bd=0, highlightthickness=0)
+        lbl.image = photo  # type: ignore[attr-defined]
+        return lbl
+
+    def _icon_button(self, parent: tk.Widget, text: str, icon_key: str, command: Any,
+                     fg: str, bg: str, size: int = 12, **kwargs: Any) -> tk.Button:
+        """带 Lucide 图标的扁平按钮。"""
+        photo = self._render_icon_photo(icon_key, size, fg)
+        btn = tk.Button(parent, text=text, image=photo, compound="left", bg=bg, fg=fg,
+                        activebackground=bg, activeforeground=fg, relief="flat", bd=0,
+                        padx=8, pady=4, cursor="hand2", font=(FONT_SANS, 9),
+                        command=command, **kwargs)
+        btn.image = photo  # type: ignore[attr-defined]
+        return btn
+
+    def _dot_photo(self, color: str, size: int = 8) -> ImageTk.PhotoImage:
+        """渲染抗锯齿实心圆点（替代各平台字形不一致的 ● 字符）。"""
+        if not hasattr(self, "_dot_cache"):
+            self._dot_cache: dict[tuple[str, int], ImageTk.PhotoImage] = {}
+        key = (color, size)
+        photo = self._dot_cache.get(key)
+        if photo is None:
+            from PIL import Image, ImageDraw
+            ss = 4
+            canvas = size * ss
+            img = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+            ImageDraw.Draw(img).ellipse([0, 0, canvas - 1, canvas - 1], fill=color)
+            photo = ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
+            self._dot_cache[key] = photo
+        return photo
+
     def _create_pill(self, item: dict[str, Any]) -> dict[str, Any]:
-        frame = tk.Frame(self._strip_grid, bg=COLORS["surface"],
+        frame = tk.Frame(self._strip_grid, bg=COLORS["panel"],
                          highlightbackground=COLORS["border"], highlightthickness=1,
-                         padx=8, pady=2)
-        top = tk.Frame(frame, bg=COLORS["surface"])
-        top.pack(fill="x")
-        tag = tk.Label(top, text="", bg=COLORS["surface"], fg=COLORS["text_disabled"],
+                         padx=8, pady=3)
+        tag = tk.Label(frame, text="", bg=COLORS["panel"], fg=COLORS["text_disabled"],
                        font=(FONT_MONO, 8))
-        tag.pack(side="right")
-        dot = tk.Label(top, text="●", bg=COLORS["surface"], font=(FONT_SANS, 10))
-        dot.pack(side="right", padx=(0, 6))
-        icon = tk.Label(top, bg=COLORS["surface"])
+        tag.pack(anchor="e", pady=(3, 0))
+        top = tk.Frame(frame, bg=COLORS["panel"])
+        top.pack(fill="x")
+        dot = tk.Label(top, bg=COLORS["panel"])
+        dot.pack(side="right", padx=(6, 0))
+        icon = tk.Label(top, bg=COLORS["panel"])
         icon.pack(side="left", padx=(0, 6))
-        name = tk.Label(top, text="", bg=COLORS["surface"], fg=COLORS["text"],
-                        font=(FONT_SANS, 10, "bold"))
-        name.pack(side="left")
-        value = tk.Label(frame, text="", bg=COLORS["surface"], fg=COLORS["text_secondary"],
-                         font=(FONT_MONO, 9), anchor="w", wraplength=200, justify="left")
+        name = tk.Label(top, text="", bg=COLORS["panel"], fg=COLORS["text"],
+                        font=(FONT_SANS, 10, "bold"), anchor="w")
+        name.pack(side="left", fill="x", expand=True)
+        value = tk.Label(frame, text="", bg=COLORS["panel"], fg=COLORS["text_secondary"],
+                         font=(FONT_MONO, 9), anchor="w", wraplength=190, justify="left")
         value.pack(fill="x", pady=(4, 0))
         refs: dict[str, Any] = {"frame": frame, "tag": tag, "dot": dot, "name": name,
                                 "icon": icon, "photo": None,
@@ -1223,7 +1355,7 @@ class VobeDashboard:
         pill["icon"].configure(image=pill["photo"])
         pill["name"].configure(text=item["label"])
         pill["value"].configure(text=item["value"])
-        pill["dot"].configure(fg=color)
+        pill["dot"].configure(image=self._dot_photo(color, 8))
         tags = [self._DIAG_PLATFORM_TAGS.get(p, p) for p in item["platforms"]]
         pill["tag"].configure(text="·".join(tags))
         pill["detail"] = item["detail"]
