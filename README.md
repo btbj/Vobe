@@ -5,6 +5,10 @@
 [![CI](https://github.com/btbj/Vobe/actions/workflows/build.yml/badge.svg)](https://github.com/btbj/Vobe/actions/workflows/build.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](requirements.txt)
 
+<!-- RELEASE_INFO:START -->
+**当前版本：** [v1.4.3](https://github.com/btbj/Vobe/releases/tag/v1.4.3) · 2027-01-01
+<!-- RELEASE_INFO:END -->
+
 > **把手机变成电脑的无线麦克风、触控板和快捷键面板。** 扫码即用，音频只在局域网内流转；VOBE 不做语音识别，出字交给你电脑上已经装好的输入法。
 
 电脑端是一个 Python 程序（Tkinter 看板 + aiohttp HTTP / HTTPS / WebSocket 服务），手机端是浏览器里的网页遥控器，无需安装 App。**Windows 10/11 是主力平台**，已打包含实机验证；macOS / Linux 后端代码与 CI 产物已就绪，尚待真机回归。
@@ -290,7 +294,7 @@ vobe/
 │       └── platform/          # Windows / macOS / Linux 平台抽象
 ├── static/                    # 手机端页面与交互
 ├── assets/                    # 应用图标与 Lucide 源文件
-├── tests/                     # 11 个测试模块（88 项单测）
+├── tests/                     # 12 个测试模块（93 项单测）
 └── .github/workflows/         # build.yml 门禁 / release.yml 三端发版
 ```
 
@@ -319,11 +323,11 @@ Windows 也可以直接双击 `启动VOBE.bat`；若 `python -m pip install` 一
 
 ```powershell
 python selftest.py                              # 本地无头自检
-python -m unittest discover -s tests -q         # 88 项单测
+python -m unittest discover -s tests -q         # 93 项单测
 ```
 
 - `selftest.py` 会启动本地服务，验证三层状态接口、跨站 Origin 拒绝、错误/正确配对码、配置查询、语音热键标签写入与音频落盘。
-- 单测覆盖平台与配置分层、驱动检测、实时输出回归与可靠性、WebSocket 安全限流、多连接录音归属、状态接口拆分、配对码轮换、托盘/单例与音频落盘。
+- 单测覆盖平台与配置分层、驱动检测、实时输出回归与可靠性、WebSocket 安全限流、多连接录音归属、状态接口拆分、配对码轮换、托盘/单例、音频落盘与 README 发版信息块。
 
 ### 本地打包
 
@@ -341,6 +345,7 @@ python -m PyInstaller VOBE.spec --noconfirm --clean
 - `.github/workflows/release.yml` 依次执行 `prepare → test → build → release → summary`，一次产出 Windows x64、Linux x64、macOS arm64、macOS x64 四个产物，并发布到 [GitHub Releases](https://github.com/btbj/Vobe/releases)。
 - 安装包附件只发布在 GitHub Release，不同步到码云（避免附件上传拖慢发版）；代码与 tag 仍同步到码云镜像。
 - CI 与发版工作流均使用 Node.js 24 运行时的 Actions 版本，避免 Node.js 20 弃用警告。
+- 发版时由 `tools/update_readme_release.py` 同步更新 README 顶部的当前版本、发布日期与 Release 链接，版本提交会同时包含 `src/version.py` 与 `README.md`；GitHub 发版流水线的回写步骤也会执行同样更新。
 - 版本号单一来源为 `src/version.py` 的 `APP_VERSION`，由 `tools/set_version.py <x.y.z>` 改写。
 
 ---

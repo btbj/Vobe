@@ -291,12 +291,13 @@ jobs:
           git config user.name "VOBE Release Bot"
           git config user.email "release-bot@users.noreply.github.com"
           python3 tools/set_version.py "$VERSION"
-          if ! git diff --quiet -- src/version.py; then
-            git add src/version.py
+          python3 tools/update_readme_release.py "$VERSION"
+          if ! git diff --quiet -- src/version.py README.md; then
+            git add src/version.py README.md
             git commit -m "chore(release): v${VERSION} [skip ci]"
             git push origin HEAD:main
           else
-            echo "src/version.py 已是 v${VERSION}，无需回写"
+            echo "src/version.py 与 README.md 已是 v${VERSION}，无需回写"
           fi
 
   # ---------- 6. 汇总 ----------

@@ -1,0 +1,71 @@
+# -*- coding: utf-8 -*-
+"""同步更新 README.md 中的当前版本信息块（本地 release.ps1 与 CI 共用）。
+
+用法：python tools/update_readme_release.py 1.5.0 [--date YYYY-MM-DD]
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = ROOT / "README.md"
+START = "<!-- RELEASE_INFO:START -->"
+END = "<!-- RELEASE_INFO:END -->"
+SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+BLOCK = re.compile(re.escape(START) + r".*?" + re.escape(END), re.S)
+
+
+def build_block(version: str, date: str) -> str:
+    tag = f"v{version}"
+    return (
+        f"{START}\n"
+        f"**当前版本：** [{tag}](https://github.com/btbj/Vobe/releases/tag/{tag}) · {date}\n"
+        f"{END}"
+    )
+
+
+def update_content(text: str, version: str, date: str) -> str:
+    if not SEMVER.match(version):
+        raise ValueError(f"版本号格式非法：{version}（需为 x.y.z）")
+    if not DATE.match(date):
+        raise ValueError(f"日期格式非法：{date}（需为 YYYY-MM-DD）")
+    if text.count(START) != 1 or text.count(END) != 1:
+        raise ValueError("README.md 必须各包含一个 RELEASE_INFO 起止标记")
+    new_text, count = BLOCK.subn(build_block(version, date), text, count=1)
+    if count != 1:
+        raise ValueError("README.md 中的 RELEASE_INFO 标记顺序异常")
+    return new_text
+
+
+def update_readme(path: Path, version: str, date: str) -> bool:
+    old_text = path.read_text(encoding="utf-8")
+    new_text = update_content(old_text, version, date)
+    if new_text == old_text:
+        return False
+    path.write_text(new_text, encoding="utf-8", newline="\n")
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="更新 README.md 当前版本信息块")
+    parser.add_argument("version", help="版本号 x.y.z")
+    parser.add_argument("--date", default="", help="发布日期 YYYY-MM-DD，默认 UTC 当天")
+    args = parser.parse_args(argv)
+    date = args.date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    try:
+        changed = update_readme(TARGET, args.version.strip(), date)
+    except (OSError, ValueError) as exc:
+        print(f"更新 README.md 失败：{exc}", file=sys.stderr)
+        return 1
+    suffix = "已更新" if changed else "无变化"
+    print(f"README.md ({suffix}) -> v{args.version.strip()} · {date}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
