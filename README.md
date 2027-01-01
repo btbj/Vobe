@@ -350,7 +350,8 @@ macOS 需在「系统设置 → 隐私与安全性 → 辅助功能」授权终�
 | `ime.voice_hotkey` | `""` | 自定义语音热键组合键 |
 | `web.shortcuts` | 6 个默认按键 | 手机端快捷按键表 |
 | `discovery.enabled` | `false` | 可选 UDP 局域网发现 |
-| `dashboard.log_collapsed` | `true` | 看板启动时诊断日志是否折叠 |
+| `dashboard.log_collapsed` | `true` | 看板启动时诊断日志抽屉是否折叠 |
+| `dashboard.selfcheck_collapsed` | `true` | 看板启动时链路自检抽屉是否折叠 |
 | `log_level` | `INFO` | 日志级别 |
 
 `/api/status` 会返回当前生效的版本号、平台、权限、音频统计、连接列表、默认麦克风状态、驱动状态等，排查问题时可先看它。

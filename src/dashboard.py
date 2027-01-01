@@ -98,6 +98,8 @@ class VobeDashboard:
         self.root.configure(bg=COLORS["canvas"])
         self.root.geometry("1060x740")
         self.root.minsize(940, 640)
+        self._window_target_height: int | None = 740
+        self.root.bind("<Configure>", self._on_root_configure, add="+")
 
         self.status: dict[str, Any] = {}
         self._status_queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=4)
@@ -109,14 +111,30 @@ class VobeDashboard:
         self._qr_redraw_job: str | None = None
         self._qr_last_size: tuple[int, int] = (0, 0)
 
+        self._qr_last_url = ""
         self._build_styles()
         self._build_layout()
+        # 预渲染自检胶囊，确保启动时若自检抽屉为展开状态，能按完整网格高度一次性撑开窗口。
+        try:
+            self._render_strip(self._build_diagnostics())
+        except Exception:
+            pass
         self._apply_window_icon()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.update_idletasks()
-        # 启动时若上次保持展开，则把窗口向下增高容纳日志抽屉，上部面板保持折叠态尺寸。
+        self._window_target_height = self.root.winfo_height()
+        # 启动时按配置展开的抽屉：一次性把窗口向下增高，上部面板保持折叠态尺寸。
+        init_extra = 0
         if not self._log_collapsed:
-            self._show_log_body()
+            init_extra += int(self._log_body.winfo_reqheight())
+        if not self._strip_collapsed:
+            init_extra += int(self._strip_body.winfo_reqheight())
+        if init_extra > 0:
+            self._resize_window_height(self.root.winfo_height() + init_extra)
+        if not self._log_collapsed:
+            self._pack_drawer_body(self._log_body)
+        if not self._strip_collapsed:
+            self._pack_drawer_body(self._strip_body)
 
     def _apply_window_icon(self) -> None:
         """设置窗口/任务栏图标：Windows 用 .ico，macOS/Linux 用 PNG iconphoto。"""
@@ -645,65 +663,105 @@ class VobeDashboard:
         win.bind("<Escape>", lambda _e: win.destroy())
 
     def _build_log_bar(self) -> None:
-        """可折叠诊断日志抽屉：标题栏 + 摘要计数，展开后保留日志与链路自检状态栏。"""
-        self._log_collapsed = bool(self.cfg.get("dashboard", {}).get("log_collapsed", True))
+        """底部双抽屉：诊断日志与链路自检各自独立可向下展开，标题栏只保留切换按钮与摘要计数。"""
+        dash = self.cfg.get("dashboard", {}) or {}
+        self._log_collapsed = bool(dash.get("log_collapsed", True))
+        self._strip_collapsed = bool(dash.get("selfcheck_collapsed", True))
         self._pill_cache: dict[str, dict[str, Any]] = {}
         self._tooltip: tk.Toplevel | None = None
 
         log_box = tk.Frame(self.root, bg=COLORS["log"])
         log_box.pack(side="bottom", fill="x")
 
-        header = tk.Frame(log_box, bg=COLORS["log"])
-        header.pack(fill="x", padx=24, pady=(10, 0))
+        bar = tk.Frame(log_box, bg=COLORS["log"])
+        bar.pack(fill="x", padx=24, pady=(10, 0))
 
-        self._arrow_label = self._icon(
-            header, "chevron-right" if self._log_collapsed else "chevron-down",
-            16, COLORS["text_secondary"], COLORS["log"])
-        self._arrow_label.pack(side="left")
-        self._log_icon = self._icon(header, "scroll-text", 15, COLORS["text_secondary"], COLORS["log"])
-        self._log_icon.pack(side="left", padx=(8, 0))
-        self._log_title = tk.Label(
-            header, text="诊断日志", bg=COLORS["log"], fg=COLORS["text"],
-            font=(FONT_SANS, 10, "bold"))
-        self._log_title.pack(side="left", padx=(8, 10))
-        self._log_sub = tk.Label(
-            header, text="已折叠 · 点击标题栏展开" if self._log_collapsed else "已过滤高频 mouse_move 坐标",
-            bg=COLORS["log"], fg=COLORS["text_secondary"], font=(FONT_SANS, 9))
-        self._log_sub.pack(side="left")
+        self._log_toggle = self._make_drawer_toggle(
+            bar, "scroll-text", "诊断日志", self._log_collapsed, self._toggle_log_drawer)
+        self._log_toggle["frame"].pack(side="left", padx=(0, 26))
+        self._strip_toggle = self._make_drawer_toggle(
+            bar, "list-checks", "链路自检", self._strip_collapsed, self._toggle_selfcheck_drawer)
+        self._strip_toggle["frame"].pack(side="left")
 
-        summary = tk.Frame(header, bg=COLORS["log"])
+        summary = tk.Frame(bar, bg=COLORS["log"])
         summary.pack(side="right")
         self._sum_error = self._sum_item(summary, "0 异常", COLORS["red"])
         self._sum_warn = self._sum_item(summary, "0 告警", COLORS["amber"])
         self._sum_ok = self._sum_item(summary, "0 正常", COLORS["green"])
 
-        for widget in (header, self._arrow_label, self._log_icon, self._log_title, self._log_sub):
-            widget.configure(cursor="hand2")
-            widget.bind("<Button-1>", lambda _e: self._toggle_log_drawer())
-
+        # ---- 诊断日志展开页 ----
         self._log_body = tk.Frame(log_box, bg=COLORS["log"])
         self.log_text = tk.Text(self._log_body, bg=COLORS["log"], fg=COLORS["text_secondary"],
                                 font=(FONT_MONO, 10), relief="flat", wrap="word", height=2)
-        self.log_text.pack(fill="x", pady=(8, 0))
+        self.log_text.pack(fill="x", padx=24, pady=(8, 0))
         self.log_text.configure(state="disabled")
+        # 原先跟在“诊断日志”按钮右侧的提示信息，移到展开页左下角。
+        self._log_hint = tk.Label(
+            self._log_body, text="已过滤高频 mouse_move 坐标", bg=COLORS["log"],
+            fg=COLORS["text_secondary"], font=(FONT_SANS, 9), anchor="w")
+        self._log_hint.pack(fill="x", padx=24, pady=(6, 10))
 
-        strip = tk.Frame(self._log_body, bg=COLORS["log"])
-        strip.pack(fill="x", pady=(10, 0))
-        head = tk.Frame(strip, bg=COLORS["log"])
-        head.pack(fill="x")
-        li = self._icon(head, "list-checks", 15, COLORS["cyan"], COLORS["log"])
-        li.pack(side="left", padx=(0, 6))
-        tk.Label(head, text="链路自检", bg=COLORS["log"], fg=COLORS["text"],
-                 font=(FONT_SANS, 10, "bold")).pack(side="left")
-        tk.Label(head, text="悬停查看详情 · 仅观测不阻断主流程", bg=COLORS["log"],
-                 fg=COLORS["text_secondary"], font=(FONT_SANS, 9)).pack(side="right")
-        self._strip_grid = tk.Frame(strip, bg=COLORS["log"])
-        self._strip_grid.pack(fill="x", pady=(8, 8))
+        # ---- 链路自检展开页 ----
+        self._strip_body = tk.Frame(log_box, bg=COLORS["log"])
+        tk.Label(self._strip_body, text="悬停查看详情 · 仅观测不阻断主流程", bg=COLORS["log"],
+                 fg=COLORS["text_secondary"], font=(FONT_SANS, 9),
+                 anchor="w").pack(fill="x", padx=24, pady=(10, 0))
+        self._strip_grid = tk.Frame(self._strip_body, bg=COLORS["log"])
+        self._strip_grid.pack(fill="x", padx=24, pady=(8, 10))
 
-        # 日志主体初始不加入布局；展开时由 _show_log_body 向下撑高窗口，避免挤压上部面板。
+        # 两个抽屉主体初始都不加入布局；展开时由 _open_drawer 向下撑高窗口，避免挤压上部面板。
+
+    def _make_drawer_toggle(self, parent: tk.Widget, icon_key: str, title: str,
+                            collapsed: bool, command: Any) -> dict[str, Any]:
+        """创建一个底部抽屉切换按钮：左侧箭头 + 图标 + 标题，整块可点击。"""
+        frame = tk.Frame(parent, bg=COLORS["log"])
+        arrow = self._icon(
+            frame, "chevron-right" if collapsed else "chevron-down",
+            16, COLORS["text_secondary"], COLORS["log"])
+        arrow.pack(side="left")
+        icon = self._icon(frame, icon_key, 15, COLORS["text_secondary"], COLORS["log"])
+        icon.pack(side="left", padx=(6, 0))
+        label = tk.Label(frame, text=title, bg=COLORS["log"], fg=COLORS["text"],
+                         font=(FONT_SANS, 10, "bold"))
+        label.pack(side="left", padx=(6, 0))
+        for widget in (frame, arrow, icon, label):
+            try:
+                widget.configure(cursor="hand2")
+            except Exception:
+                pass
+            widget.bind("<Button-1>", lambda _e, cmd=command: cmd())
+        return {"frame": frame, "arrow": arrow, "icon": icon, "title": label}
+
+    def _update_toggle_arrow(self, toggle: dict[str, Any], collapsed: bool) -> None:
+        photo = self._render_icon_photo(
+            "chevron-right" if collapsed else "chevron-down", 16, COLORS["text_secondary"])
+        toggle["arrow"].configure(image=photo)
+        toggle["arrow"].image = photo  # type: ignore[attr-defined]
+
+    def _pack_drawer_body(self, body: tk.Frame) -> None:
+        """按固定顺序放置抽屉主体：诊断日志始终在链路自检上方。"""
+        if body is self._log_body and self._strip_body.winfo_manager():
+            body.pack(fill="x", expand=False, before=self._strip_body)
+        else:
+            body.pack(fill="x", expand=False)
+
+    def _on_root_configure(self, event: Any) -> None:
+        """记录窗口实际高度（用户手动缩放后同步目标高度，避免后续抽屉切换跳变）。"""
+        try:
+            if event.widget is self.root and self.root.state() == "normal":
+                self._window_target_height = int(event.height)
+        except Exception:
+            pass
+
+    def _current_window_height(self) -> int:
+        """返回当前（含尚未被事件循环处理的几何调整）的窗口高度。"""
+        target = getattr(self, "_window_target_height", None)
+        if target and int(target) > 0:
+            return int(target)
+        return int(self.root.winfo_height())
 
     def _resize_window_height(self, new_height: int) -> None:
-        """调整窗口高度（保持宽度与位置，底部超出屏幕时向上平移），用于日志抽屉向下展开/收起。"""
+        """一次设置窗口尺寸（保持宽度与位置，底部超出屏幕时上移），避免多次调整引起闪烁。"""
         try:
             if self.root.state() != "normal":
                 return
@@ -719,35 +777,30 @@ class VobeDashboard:
             bottom_margin = 48  # 给任务栏留出空间
             if y + new_height > screen_h - bottom_margin:
                 y = max(0, screen_h - bottom_margin - new_height)
+            self._window_target_height = new_height
+            if new_height == self.root.winfo_height() and y == self.root.winfo_y():
+                return
             self.root.geometry(f"{w}x{new_height}+{x}+{y}")
         except Exception as exc:
             self.append_log(f"调整窗口高度失败: {exc}")
 
-    def _show_log_body(self) -> None:
-        """向下展开日志抽屉：窗口向下增高，上部面板高度保持不变。"""
-        if self._log_body.winfo_manager():
+    def _open_drawer(self, body: tk.Frame) -> None:
+        """向下展开一个抽屉：先算好所需高度并一次性调整窗口，中间不强制刷新布局，避免两帧闪烁。"""
+        if body.winfo_manager():
             return
-        before_body_h = self._body.winfo_height()
-        self._log_body.pack(fill="x", expand=False)
-        self.root.update_idletasks()
-        after_body_h = self._body.winfo_height()
-        # 抽屉占走的高度就是上部面板被挤压的量；把窗口增高同样数值即可还原。
-        delta = before_body_h - after_body_h
-        if delta <= 0:
-            delta = self._log_body.winfo_reqheight()
-        self._resize_window_height(self.root.winfo_height() + delta)
-        self.root.update_idletasks()
+        extra = int(body.winfo_reqheight())
+        target_h = self._current_window_height() + max(extra, 1)
+        # 先把窗口增高到目标值，再挂入主体；两者在同一个事件回调内完成，Tk 只在空闲时绘制一次最终画面。
+        self._resize_window_height(target_h)
+        self._pack_drawer_body(body)
 
-    def _hide_log_body(self) -> None:
-        """收起日志抽屉：窗口向下收缩同等高度，上部面板尺寸保持不变。"""
-        if not self._log_body.winfo_manager():
+    def _close_drawer(self, body: tk.Frame) -> None:
+        """收起一个抽屉：窗口同步缩回同等高度，中间不强制刷新布局。"""
+        if not body.winfo_manager():
             return
-        self.root.update_idletasks()
-        delta = self._log_body.winfo_height() or self._log_body.winfo_reqheight()
-        self._log_body.pack_forget()
-        self.root.update_idletasks()
-        self._resize_window_height(self.root.winfo_height() - delta)
-        self.root.update_idletasks()
+        delta = int(body.winfo_height()) or int(body.winfo_reqheight())
+        body.pack_forget()
+        self._resize_window_height(self._current_window_height() - delta)
 
     def _sum_item(self, parent: tk.Frame, text: str, color: str) -> tk.Label:
         """抽屉头部的统计项：圆点位图 + 计数文本。"""
@@ -759,25 +812,32 @@ class VobeDashboard:
         lbl.pack(side="left")
         return lbl
 
-    def _toggle_log_drawer(self) -> None:
-        """折叠 / 展开日志抽屉（向下伸缩窗口，上部面板不变），偏好写入 config.json。"""
-        self._log_collapsed = not self._log_collapsed
-        if self._log_collapsed:
-            self._hide_log_body()
-        else:
-            self._show_log_body()
-        arrow_photo = self._render_icon_photo(
-            "chevron-right" if self._log_collapsed else "chevron-down",
-            16, COLORS["text_secondary"])
-        self._arrow_label.configure(image=arrow_photo)
-        self._arrow_label.image = arrow_photo  # type: ignore[attr-defined]
-        self._log_sub.configure(
-            text="已折叠 · 点击标题栏展开" if self._log_collapsed else "已过滤高频 mouse_move 坐标")
+    def _save_drawer_state(self, key: str, collapsed: bool) -> None:
         try:
-            self.cfg.setdefault("dashboard", {})["log_collapsed"] = self._log_collapsed
+            self.cfg.setdefault("dashboard", {})[key] = collapsed
             config.save_config(self.cfg)
         except Exception as exc:
             self.append_log(f"日志折叠偏好保存失败: {exc}")
+
+    def _toggle_log_drawer(self) -> None:
+        """展开 / 收起诊断日志抽屉（窗口向下伸缩，上部面板不变）。"""
+        self._log_collapsed = not self._log_collapsed
+        if self._log_collapsed:
+            self._close_drawer(self._log_body)
+        else:
+            self._open_drawer(self._log_body)
+        self._update_toggle_arrow(self._log_toggle, self._log_collapsed)
+        self._save_drawer_state("log_collapsed", self._log_collapsed)
+
+    def _toggle_selfcheck_drawer(self) -> None:
+        """展开 / 收起链路自检抽屉（窗口向下伸缩，上部面板不变）。"""
+        self._strip_collapsed = not self._strip_collapsed
+        if self._strip_collapsed:
+            self._close_drawer(self._strip_body)
+        else:
+            self._open_drawer(self._strip_body)
+        self._update_toggle_arrow(self._strip_toggle, self._strip_collapsed)
+        self._save_drawer_state("selfcheck_collapsed", self._strip_collapsed)
 
     def start_server(self) -> None:
         self.append_log(f"start_server 调用: id={id(self)} loop={self._loop}")
@@ -899,7 +959,6 @@ class VobeDashboard:
         )
         self.nic_label.configure(text=f"当前网卡：{ip}")
         self._render_qrcode(url)
-        self.root.update_idletasks()
 
         connected = int(self.status.get("connected", 0)) > 0
         if connected:
@@ -947,10 +1006,14 @@ class VobeDashboard:
         self._render_strip(self._build_diagnostics())
 
     def _render_qrcode(self, url: str) -> None:
+        # 地址未变化时不重复重建矩阵与清空画布，避免状态轮询时二维码/窗口闪动。
+        if self._qr_matrix and url == self._qr_last_url:
+            return
         try:
             qr = qrcode.QRCode(border=2)
             qr.add_data(url)
             qr.make(fit=True)
+            self._qr_last_url = url
             self._qr_matrix = [list(line) for line in qr.modules]
             self._draw_qrcode()
             self.append_log(f"二维码已生成: {url}")
@@ -1337,10 +1400,19 @@ class VobeDashboard:
         self._sum_warn.configure(text=f"{warn} 告警")
         self._sum_error.configure(text=f"{error} 异常")
 
+        current = str(self.status.get("platform") or "").lower()
+        # 指标无变化时跳过重排/重绘，避免状态轮询期间自检区反复刷新导致视觉闪烁。
+        signature = (current, tuple(
+            (i.get("id"), i.get("label"), i.get("state"), i.get("value"),
+             i.get("detail"), tuple(i.get("platforms") or ()), i.get("icon"), i.get("action"))
+            for i in items))
+        if getattr(self, "_strip_signature", None) == signature and self._pill_cache:
+            return
+        self._strip_signature = signature
+
         order = {"error": 0, "warn": 1, "off": 2, "info": 3, "ok": 4}
         items_sorted = sorted(items, key=lambda i: order.get(i["state"], 9))
 
-        current = str(self.status.get("platform") or "").lower()
         existing = dict(self._pill_cache)
         self._pill_cache.clear()
         cols = 6
@@ -1363,9 +1435,16 @@ class VobeDashboard:
     # ---- Lucide 图标渲染辅助 ----
     def _render_icon_photo(self, key: str, size: int, color: str,
                            stroke: float = 2.0) -> ImageTk.PhotoImage:
-        """把 Lucide 图标栅格化为 Tkinter 可用的位图（带缓存）。"""
-        image = icon_set.render_pillow(key, size=size, color=color, stroke=stroke)
-        return ImageTk.PhotoImage(image)
+        """把 Lucide 图标栅格化为 Tkinter 可用的位图（按 图标/尺寸/颜色 缓存复用）。"""
+        if not hasattr(self, "_icon_photo_cache"):
+            self._icon_photo_cache: dict[tuple[str, int, str, float], ImageTk.PhotoImage] = {}
+        cache_key = (key, int(size), str(color), float(stroke))
+        photo = self._icon_photo_cache.get(cache_key)
+        if photo is None:
+            image = icon_set.render_pillow(key, size=size, color=color, stroke=stroke)
+            photo = ImageTk.PhotoImage(image)
+            self._icon_photo_cache[cache_key] = photo
+        return photo
 
     def _icon(self, parent: tk.Widget, key: str, size: int, color: str, bg: str,
               stroke: float = 2.0) -> tk.Label:
@@ -1419,7 +1498,7 @@ class VobeDashboard:
                         font=(FONT_SANS, 10, "bold"), anchor="w")
         name.pack(side="left", fill="x", expand=True)
         value = tk.Label(frame, text="", bg=COLORS["panel"], fg=COLORS["text_secondary"],
-                         font=(FONT_MONO, 9), anchor="w", wraplength=190, justify="left")
+                         font=(FONT_MONO, 9), anchor="w", justify="left", wraplength=190, height=2)
         value.pack(fill="x", pady=(4, 0))
         refs: dict[str, Any] = {"frame": frame, "tag": tag, "dot": dot, "name": name,
                                 "icon": icon, "photo": None,
