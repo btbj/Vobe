@@ -528,6 +528,13 @@ class VobeServer:
             if ime["voice_mode"] != self.cfg["ime"].get("voice_mode"):
                 self.cfg["ime"]["voice_mode"] = ime["voice_mode"]
                 changed.append(f"voice_mode={ime['voice_mode']}")
+        audio = msg.get("audio")
+        if isinstance(audio, dict) and "auto_switch_input" in audio:
+            target = bool(audio["auto_switch_input"])
+            if target != self._default_input_enabled:
+                self.cfg.setdefault("audio", {})["auto_switch_input"] = target
+                self.set_default_input_enabled(target)
+                changed.append(f"auto_switch_input={target}")
         if changed:
             try:
                 config.save_config(self.cfg)
@@ -946,6 +953,15 @@ class VobeServer:
             "message": self._default_input_message,
             "keyword": self.cfg.get("audio", {}).get("input_device_keyword", ""),
         }
+
+    def set_default_input_enabled(self, enabled: bool) -> None:
+        """运行期切换默认麦克风自动开关；开启时立即尝试切换，关闭时恢复原输入。"""
+        self._default_input_enabled = bool(enabled)
+        if enabled:
+            self._maybe_switch_default_input()
+        else:
+            self._restore_default_input()
+        self._invalidate_audio_routing()
 
     def _maybe_switch_default_input(self) -> None:
         if not self._default_input_enabled:

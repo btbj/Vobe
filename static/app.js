@@ -19,7 +19,14 @@
   const pairInput = document.getElementById('pair-input');
   const reconnectBtn = document.getElementById('reconnect-btn');
   const micPermission = document.getElementById('mic-permission');
-  const levelBar = document.getElementById('level-bar');
+  const levelMeter = document.getElementById('level-meter');
+  const themeBtn = document.getElementById('theme-btn');
+  const iconMoon = document.getElementById('icon-moon');
+  const iconSun = document.getElementById('icon-sun');
+  const banner = document.getElementById('status-banner');
+  const bannerTitle = document.getElementById('banner-title');
+  const bannerCode = document.getElementById('banner-code');
+  const bannerIcon = document.getElementById('banner-icon');
   const sensRange = document.getElementById('sens-range');
   const sensValue = document.getElementById('sens-value');
   const wheelRange = document.getElementById('wheel-range');
@@ -76,6 +83,11 @@
   let shortcutsSignature = '';
   let statusFetching = false;
   let imeMode = 'hold';
+  // 顶栏/语音区状态机：连接态、权限拒绝、实时输出失败三类异常来源分离
+  let connState = 'connecting';
+  let permissionDenied = false;
+  let rtFailed = false;
+  let bannerSource = '';
   // 触控板上限约 60Hz 发送，并在 WS 发送缓冲积压时合并等待，避免越用越延迟
   const MOVE_MIN_INTERVAL_MS = 16;
   const WHEEL_MIN_INTERVAL_MS = 16;
@@ -87,9 +99,137 @@
   const AUDIO_SEND_WAIT_TIMEOUT_MS = 8000;
   const AUDIO_STOP_CHAIN_TIMEOUT_MS = 4000;
 
+  const LEVEL_SEGMENTS = 18;
+  let levelSegments = [];
+
+  function buildLevelSegments() {
+    levelMeter.innerHTML = '';
+    levelSegments = [];
+    for (let i = 0; i < LEVEL_SEGMENTS; i += 1) {
+      const bar = document.createElement('i');
+      levelMeter.appendChild(bar);
+      levelSegments.push(bar);
+    }
+  }
+
+  const THEME_BG = { dark: '#0E1113', light: '#F5F7F8' };
+
+  function applyTheme(theme) {
+    const next = theme === 'light' ? 'light' : 'dark';
+    const root = document.documentElement;
+    root.setAttribute('data-theme', next);
+    // 同步 color-scheme 与 meta：系统处于夜间模式时，显式声明 only light 可阻止手机浏览器
+    // 继续按深色渲染页面/地址栏；theme-color 让状态栏与页面背景保持一致。
+    root.style.colorScheme = next === 'light' ? 'only light' : 'dark';
+    const metaCs = document.getElementById('meta-color-scheme');
+    if (metaCs) metaCs.setAttribute('content', next);
+    const metaTc = document.getElementById('meta-theme-color');
+    if (metaTc) metaTc.setAttribute('content', THEME_BG[next]);
+    try { localStorage.setItem('vobe-theme', next); } catch (err) { /* ignore */ }
+    // SVG 元素没有 HTMLElement.hidden 属性，直接赋值只是挂一个 JS 属性，不会隐藏节点；
+    // 必须操作 hidden 特性，才能让 CSS [hidden] 生效并真正切换太阳/月亮图标。
+    if (iconMoon) iconMoon.toggleAttribute('hidden', next === 'light');
+    if (iconSun) iconSun.toggleAttribute('hidden', next !== 'light');
+    if (themeBtn) {
+      const tip = next === 'light' ? '切换到夜间模式' : '切换到日间模式';
+      themeBtn.setAttribute('aria-label', tip);
+      themeBtn.setAttribute('title', tip);
+    }
+  }
+
+  function initTheme() {
+    let saved = null;
+    try { saved = localStorage.getItem('vobe-theme'); } catch (err) { /* ignore */ }
+    applyTheme(saved || (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
+    themeBtn.addEventListener('click', () => {
+      applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
+    });
+  }
+
+  function showBanner(level, title, code, source) {
+    if (!banner) return;
+    bannerSource = source || '';
+    banner.classList.remove('hidden', 'warn', 'error');
+    banner.classList.add(level === 'error' ? 'error' : 'warn');
+    bannerTitle.textContent = title;
+    bannerCode.textContent = code || '';
+    bannerIcon.setAttribute('href', level === 'error' ? '#i-circle-alert' : '#i-triangle-alert');
+  }
+
+  function hideBanner(source) {
+    if (!banner) return;
+    if (source && bannerSource !== source) return;
+    banner.classList.add('hidden');
+    banner.classList.remove('warn', 'error');
+    bannerSource = '';
+  }
+
+  function normalizeStatus(state) {
+    const map = { green: 'ok', amber: 'warn', red: 'error', waiting: 'idle' };
+    return map[state] || state || 'idle';
+  }
+
   function setStatus(state, text) {
-    statusDot.className = `dot ${state}`;
+    statusDot.className = `dot ${normalizeStatus(state)}`;
     statusText.textContent = text;
+  }
+
+  function micSupported() {
+    return !!(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  }
+
+  function refreshTopStatus() {
+    if (!micSupported()) { setStatus('error', '权限受限'); return; }
+    if (permissionDenied) { setStatus('error', '权限受限'); return; }
+    if (rtFailed) { setStatus('error', '输出异常'); return; }
+    if (recording) { setStatus('accent', `录音中 · ${framesReceived} 片`); return; }
+    if (connState === 'authfail') { setStatus('error', '鉴权失败'); return; }
+    if (connState === 'disconnected') { setStatus('error', '已断开，正在重连...'); return; }
+    if (finalizingSession) { setStatus('warn', '正在收尾…'); return; }
+    if (connState !== 'connected') { setStatus('idle', '连接中...'); return; }
+    setStatus('ok', '已连接 · 待机');
+  }
+
+  function refreshUiState() {
+    refreshTopStatus();
+    if (audioStats) {
+      let mode = '待机';
+      if (!micSupported() || permissionDenied) mode = '不可用';
+      else if (rtFailed) mode = '链路异常';
+      else if (recording) mode = imeMode === 'toggle' ? '单击切换' : '按住说话';
+      else if (finalizingSession) mode = '收尾中';
+      else if (connState !== 'connected') mode = '未连接';
+      audioStats.textContent = mode;
+    }
+    if (imeTag) {
+      const info = imeInfo();
+      let text;
+      if (!micSupported()) text = '请用系统浏览器打开 HTTPS 地址';
+      else if (permissionDenied) text = '请到系统浏览器设置中允许录音';
+      else if (rtFailed) text = '请检查虚拟声卡与输入法麦克风';
+      else if (recording) text = info.enabled ? `语音热键：${prettyHotkey(info.hotkey)} 已按下` : '语音热键：未启用';
+      else if (finalizingSession) text = '热键释放中，请勿重复按下';
+      else if (info.enabled) text = `语音热键：${prettyHotkey(info.hotkey)} · ${info.mode === 'toggle' ? '单击' : '按住'}`;
+      else text = '语音热键：未启用';
+      imeTag.textContent = text;
+    }
+    if (touchpad) touchpad.classList.toggle('disabled', !!permissionDenied);
+    if (micBtn) micBtn.classList.toggle('recording', !!recording);
+    if (audioInfo) {
+      if (permissionDenied) audioInfo.textContent = '麦克风权限未开启';
+      else if (rtFailed) audioInfo.textContent = '上行正常 · 输出失败';
+      else if (finalizingSession) audioInfo.textContent = '等待尾音播放完成';
+      else if (!micSupported()) audioInfo.textContent = '当前环境无法录音';
+    }
+  }
+
+  function renderLevel(pct, hot) {
+    if (!levelSegments.length) return;
+    const active = Math.round((clamp(pct, 0, 100) / 100) * levelSegments.length);
+    levelSegments.forEach((bar, index) => {
+      bar.classList.toggle('on', index < active);
+      bar.classList.toggle('hot', hot && index >= levelSegments.length - 3);
+    });
   }
 
   function wsUrl() {
@@ -105,7 +245,7 @@
     keyGrid.innerHTML = '';
     items.forEach((item) => {
       const btn = document.createElement('button');
-      btn.className = 'key-btn';
+      btn.className = 'keycap';
       const label = document.createElement('span');
       label.textContent = item.label;
       const code = document.createElement('small');
@@ -120,9 +260,8 @@
   }
 
   function updateAudioStats() {
-    const kb = (bytesReceived / 1024).toFixed(1);
     audioInfo.textContent = `WebM/Opus · 已传 ${framesReceived} 分片`;
-    audioStats.textContent = recording ? `${kb} KB` : '';
+    refreshUiState();
   }
 
   function detectMicPermission() {
@@ -130,15 +269,23 @@
       micPermission.textContent = '非安全上下文';
       micBtn.classList.add('error');
       micLabel.textContent = '请用系统浏览器打开 HTTPS 地址';
+      showBanner('warn', '当前为非安全上下文，浏览器可能禁止录音', 'HTTPS / 本地安全上下文', 'secure');
+      refreshUiState();
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       micPermission.textContent = '不支持';
       micBtn.classList.add('error');
       micLabel.textContent = '当前浏览器不支持录音';
+      showBanner('warn', '当前浏览器不支持录音接口', 'getUserMedia unavailable', 'support');
+      refreshUiState();
       return;
     }
-    micPermission.textContent = '可用';
+    if (micPermission.textContent !== '已授权' && micPermission.textContent !== '未授权') micPermission.textContent = '可用';
+    micBtn.classList.remove('error');
+    hideBanner('secure');
+    hideBanner('support');
+    refreshUiState();
   }
 
   function applyConfigToUI() {
@@ -146,9 +293,9 @@
     const sens = Number(mouse.sensitivity || 1.0);
     const ratio = Number(mouse.wheel_ratio || 1.5);
     if (document.activeElement !== sensRange) sensRange.value = String(sens);
-    sensValue.textContent = `${sens.toFixed(1)}x`;
+    sensValue.textContent = `${sens.toFixed(1)}×`;
     if (document.activeElement !== wheelRange) wheelRange.value = String(ratio);
-    wheelValue.textContent = `${ratio.toFixed(1)}x`;
+    wheelValue.textContent = `${ratio.toFixed(1)}×`;
   }
 
   function prettyHotkey(code) {
@@ -194,8 +341,8 @@
 
   function applyImeToUI() {
     imeMode = imeInfo().mode;
-    if (imeTag) imeTag.textContent = imeTagText();
     updateMicButton();
+    refreshUiState();
   }
 
   function updateMicButton() {
@@ -207,6 +354,16 @@
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       micBtn.disabled = true;
       if (!recording) micLabel.textContent = '当前浏览器不支持录音';
+      return;
+    }
+    if (permissionDenied) {
+      micBtn.disabled = true;
+      micLabel.textContent = '权限受限';
+      return;
+    }
+    if (rtFailed) {
+      micBtn.disabled = true;
+      micLabel.textContent = '录音不可用';
       return;
     }
     if (finalizingSession) {
@@ -267,6 +424,7 @@
     mediaRecorder = null;
     updateAudioStats();
     updateMicButton();
+    refreshUiState();
   }
 
   function applyAudioState(state) {
@@ -317,7 +475,9 @@
     if (!st) return;
     drawerClients.textContent = String(st.connected || 0);
     const sw = st.default_input || {};
-    drawerMicSwitch.textContent = sw.switched ? '已切到虚拟声卡' : (sw.enabled ? '跟随连接切换' : '未启用');
+    const micOn = Boolean(sw.enabled);
+    drawerMicSwitch.classList.toggle('on', micOn);
+    drawerMicSwitch.setAttribute('aria-pressed', String(micOn));
     const rt = (st.audio || {}).rt_output || {};
     if (rt.running) drawerRtOutput.textContent = '输出中';
     else if (rt.error) drawerRtOutput.textContent = '输出异常';
@@ -327,6 +487,15 @@
       ? `${rt.error_code ? '[' + rt.error_code + '] ' : ''}${rt.error}`
       : (rt.state ? `状态=${rt.state} 缓冲≈${Number(rt.queued_ms || 0)}ms` : '');
     drawerRtOutput.title = [rtDetail, rt.device || ''].filter(Boolean).join(' · ');
+    if (rt.error) {
+      rtFailed = true;
+      const queued = Number(rt.queued_ms || 0);
+      const rtCode = `${rt.error_code || 'RT_OUTPUT_ERROR'}${queued > 0 ? ` · 缓冲水位 ${(queued / 1000).toFixed(1)}s` : ''}`;
+      showBanner('error', '实时输出失败，音频未送入虚拟声卡。', rtCode, 'rt');
+    } else if (rtFailed) {
+      rtFailed = false;
+      hideBanner('rt');
+    }
     // 用 /api/status 校准音频上行状态，防止推送消息丢失或刷新后界面残留“录音中”
     const uplink = st.audio_uplink || null;
     if (uplink) {
@@ -344,6 +513,7 @@
     }
     applyConfigToUI();
     applyImeToUI();
+    refreshUiState();
   }
 
   async function fetchStatus() {
@@ -368,7 +538,8 @@
 
   function connect() {
     stopReconnect = false;
-    setStatus('waiting', '连接中...');
+    connState = 'connecting';
+    refreshUiState();
     const socket = new WebSocket(wsUrl());
     ws = socket;
 
@@ -399,15 +570,21 @@
           }
           currentRecordingId = 0;
           localAudioEndPending = false;
-          setStatus('green', '已连接');
+          connState = 'connected';
+          rtFailed = false;
+          hideBanner('auth');
+          hideBanner('rt');
           applyAudioState(msg.audio_state || { active: false, recording_id: 0, owner: false });
           updateMicButton();
+          refreshUiState();
           sendConfigGet();
         } else {
           stopReconnect = true;
-          setStatus('red', '鉴权失败');
+          connState = 'authfail';
           updateMicButton();
+          refreshUiState();
           audioInfo.textContent = '配对已失效，请重新扫描电脑端二维码';
+          showBanner('warn', '配对已失效，请重新扫描电脑端二维码', 'AUTH_FAILED', 'auth');
           openDrawer();
         }
       }
@@ -415,9 +592,11 @@
         if (recording && msg.recording_id) currentRecordingId = Number(msg.recording_id);
         const rt = msg.rt_output || {};
         if (rt.error) {
-          audioInfo.textContent = '实时输出不可用：' + rt.error;
+          rtFailed = true;
+          showBanner('error', '实时输出失败，音频未送入虚拟声卡。', msg.rt_output.error_code || 'RT_OUTPUT_ERROR', 'rt');
         }
         updateMicButton();
+        refreshUiState();
       }
       if (msg.type === 'audio_ended') {
         if (msg.reason !== 'rt_error') {
@@ -434,8 +613,10 @@
         forceStopLocalRecording();
         localAudioEndPending = false;
         currentRecordingId = 0;
-        audioInfo.textContent = text;
-        setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
+        rtFailed = true;
+        refreshUiState();
+        audioInfo.textContent = '上行正常 · 输出失败';
+        showBanner('error', '实时输出失败，音频未送入虚拟声卡。', msg.error_code || 'RT_OUTPUT_ERROR', 'rt');
         updateMicButton();
       }
       if (msg.type === 'audio_state') {
@@ -461,14 +642,15 @@
       buttonHeld = false;
       currentRecordingId = 0;
       localAudioEndPending = false;
+      connState = 'disconnected';
       resetMoveQueue();
       resetWheelQueue();
       stopRecording();
       audioState = { active: false, recording_id: 0, owner: false };
       micBtn.disabled = true;
       updateMicButton();
+      refreshUiState();
       if (!stopReconnect) {
-        setStatus('red', '已断开，正在重连...');
         scheduleReconnect();
       }
     };
@@ -756,8 +938,7 @@
         }
         const rms = Math.sqrt(sum / levelBuf.length);
         const pct = clamp(Math.round(Math.max(peak, rms * 1.6) * 100), 0, 100);
-        levelBar.style.width = `${pct}%`;
-        levelBar.classList.toggle('hot', pct > 80);
+        renderLevel(pct, pct > 80);
         const now = Date.now();
         if (now - lastDebugAt >= 800) {
           lastDebugAt = now;
@@ -777,10 +958,7 @@
       try { audioCtx.close(); } catch (err) { /* ignore */ }
       audioCtx = null;
     }
-    if (levelBar) {
-      levelBar.style.width = '0%';
-      levelBar.classList.remove('hot');
-    }
+    renderLevel(0, false);
   }
 
   function createAudioSession(recorder, stream) {
@@ -918,12 +1096,18 @@
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
       starting = false;
-      micPermission.textContent = '权限被拒绝';
-      audioInfo.textContent = '麦克风不可用：' + (err.message || err.name || '未知错误');
-      micLabel.textContent = idleLabel();
+      permissionDenied = true;
+      micPermission.textContent = '未授权';
+      audioInfo.textContent = '麦克风权限未开启';
+      showBanner('warn', '麦克风权限未开启，无法采集语音。', '在浏览器站点设置中允许录音后重连', 'permission');
+      micLabel.textContent = '权限受限';
+      micBtn.disabled = true;
+      refreshUiState();
       return;
     }
     starting = false;
+    permissionDenied = false;
+    hideBanner('permission');
     micPermission.textContent = '已授权';
     // 首次授权弹窗会打断按住手势（touchend/touchcancel 已触发）：
     // 此时手指已抬起或连接已断开，就不能进入录音状态，否则两端状态会错位。
@@ -931,7 +1115,7 @@
       releaseStream(stream);
       micLabel.textContent = idleLabel();
       if (authed) audioInfo.textContent = `麦克风已就绪，请${imeMode === 'toggle' ? '单击' : '按住'}说话`;
-      setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
+      refreshUiState();
       return;
     }
     micStream = stream;
@@ -982,9 +1166,9 @@
     startLevelMeter(stream);
     micBtn.classList.add('recording');
     updateMicButton();
+    refreshUiState();
     send({ type: 'ime_voice_start', label: imeTagText(), mode: imeMode });
     send({ type: 'audio_start' });
-    setStatus('amber', '录音推流中');
   }
 
   function stopRecording(reasonMessage) {
@@ -1007,13 +1191,14 @@
       send({ type: 'ime_voice_end', label: imeTagText() });
       updateAudioStats();
       updateMicButton();
-      setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
+      refreshUiState();
       return;
     }
     finalizingSession = session;
     session.stopping = true;
     if (reasonMessage) session.finalMessage = reasonMessage;
     updateMicButton();
+    refreshUiState();
     const recorder = session.recorder;
     if (recorder && recorder.state !== 'inactive') {
       try {
@@ -1053,14 +1238,13 @@
         }
         session.active = false;
         clearSessionDrainTimer(session);
+        const notice = session.sendError || session.finalMessage;
         if (finalizingSession === session) {
           finalizingSession = null;
           updateMicButton();
-          setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
         }
-        const notice = session.sendError || session.finalMessage;
-        if (notice) audioInfo.textContent = notice;
         updateAudioStats();
+        if (notice) audioInfo.textContent = notice;
       })
       .catch(() => {
         releaseStream(session.stream);
@@ -1074,6 +1258,7 @@
           finalizingSession = null;
           updateMicButton();
         }
+        refreshUiState();
         localAudioEndPending = false;
         if (authed && ws && ws.readyState === WebSocket.OPEN) {
           send({ type: 'audio_end', recording_id: rid });
@@ -1081,7 +1266,8 @@
         }
       });
     updateAudioStats();
-    setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
+    updateMicButton();
+    refreshUiState();
   }
 
   micBtn.addEventListener('touchstart', (e) => {
@@ -1110,11 +1296,11 @@
   function openDrawer() { app.classList.add('drawer-open'); }
   function closeDrawerPanel() { app.classList.remove('drawer-open'); }
   settingsBtn.addEventListener('click', () => { openDrawer(); fetchStatus(); });
-  closeDrawer.addEventListener('click', closeDrawerPanel);
+  if (closeDrawer) closeDrawer.addEventListener('click', closeDrawerPanel);
   settingsMask.addEventListener('click', closeDrawerPanel);
 
   sensRange.addEventListener('input', () => {
-    sensValue.textContent = `${Number(sensRange.value).toFixed(1)}x`;
+    sensValue.textContent = `${Number(sensRange.value).toFixed(1)}×`;
   });
   sensRange.addEventListener('change', () => {
     const value = Number(sensRange.value);
@@ -1122,12 +1308,18 @@
     send({ type: 'config_set', mouse: { sensitivity: value } });
   });
   wheelRange.addEventListener('input', () => {
-    wheelValue.textContent = `${Number(wheelRange.value).toFixed(1)}x`;
+    wheelValue.textContent = `${Number(wheelRange.value).toFixed(1)}×`;
   });
   wheelRange.addEventListener('change', () => {
     const value = Number(wheelRange.value);
     status.mouse = { ...(status.mouse || {}), wheel_ratio: value };
     send({ type: 'config_set', mouse: { wheel_ratio: value } });
+  });
+  drawerMicSwitch.addEventListener('click', () => {
+    const next = !drawerMicSwitch.classList.contains('on');
+    drawerMicSwitch.classList.toggle('on', next);
+    drawerMicSwitch.setAttribute('aria-pressed', String(next));
+    send({ type: 'config_set', audio: { auto_switch_input: next } });
   });
 
   reconnectBtn.addEventListener('click', () => {
@@ -1147,6 +1339,11 @@
       try { oldSocket.close(); } catch (err) { /* ignore */ }
     }
     authed = false;
+    permissionDenied = false;
+    rtFailed = false;
+    micPermission.textContent = '检测中';
+    hideBanner('permission');
+    hideBanner('rt');
     currentRecordingId = 0;
     localAudioEndPending = false;
     audioState = { active: false, recording_id: 0, owner: false };
@@ -1154,6 +1351,7 @@
     resetWheelQueue();
     micBtn.disabled = true;
     updateMicButton();
+    refreshUiState();
     closeDrawerPanel();
     connect();
   });
@@ -1164,6 +1362,9 @@
       stopRecording();
     }
   });
+
+  buildLevelSegments();
+  initTheme();
 
   // 定期刷新状态，让电脑端看板热修改语音热键后手机端标签和按钮文案能及时同步
   setInterval(() => { if (!document.hidden) fetchStatus(); }, 5000);

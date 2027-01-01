@@ -92,6 +92,7 @@ DEFAULT_CONFIG = {
     "host": "0.0.0.0",
     "port": 8080,
     "pair_code": "",
+    "theme": "auto",
     "security": {
         "https_enabled": True,
         "cert_host": "vobe.local",
@@ -160,6 +161,12 @@ def load_config() -> dict:
     # 首次启动（或旧版本遗留 000000 / 非法值）自动生成 6 位随机码并持久化。
     if not _pair_code_ready(merged.get("pair_code")):
         merged["pair_code"] = generate_pair_code(str(merged.get("pair_code") or ""))
+        changed = True
+    theme = str(merged.get("theme", "auto")).lower()
+    if theme not in ("dark", "light", "auto"):
+        theme = "auto"
+    if merged.get("theme") != theme:
+        merged["theme"] = theme
         changed = True
     # 旧版本地配置可能只保留 security.allowed_origins，导致 HTTPS 开关被清空。
     security = merged.setdefault("security", {})

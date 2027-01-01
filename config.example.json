@@ -3,6 +3,7 @@
   "host": "0.0.0.0",
   "port": 8080,
   "pair_code": "",
+  "theme": "auto",
   "security": {
     "https_enabled": true,
     "cert_host": "vobe.local",
