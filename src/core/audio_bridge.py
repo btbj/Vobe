@@ -10,6 +10,60 @@ import time
 from pathlib import Path
 
 
+# 落盘目录内只清理这些音频文件，避免误删用户放在同一目录下的其他资料。
+RECORDING_SUFFIXES = {".webm", ".opus", ".ogg", ".m4a", ".mp4", ".wav"}
+
+
+def list_recording_files(save_dir: Path, keep: set[str] | None = None) -> list[Path]:
+    """列出落盘目录内可清理的音频文件（跳过目录、符号链接与 keep 中的当前文件）。"""
+    directory = Path(save_dir)
+    if not directory.is_dir():
+        return []
+    kept = {str(name).lower() for name in (keep or set())}
+    files: list[Path] = []
+    try:
+        for path in directory.iterdir():
+            if path.is_symlink() or not path.is_file():
+                continue
+            if path.suffix.lower() not in RECORDING_SUFFIXES:
+                continue
+            if path.name.lower() in kept:
+                continue
+            files.append(path)
+    except OSError:
+        return []
+    return sorted(files, key=lambda item: item.name)
+
+
+def clear_recordings(save_dir: Path, keep: set[str] | None = None) -> dict:
+    """清空落盘目录内的音频文件，返回删除数量、释放字节数、失败与保留文件列表。"""
+    directory = Path(save_dir)
+    kept_names = {str(name).lower() for name in (keep or set())}
+    files = list_recording_files(directory, keep=keep)
+    deleted = 0
+    freed = 0
+    failed: list[str] = []
+    kept: list[str] = []
+    try:
+        if directory.is_dir():
+            for path in sorted(directory.iterdir(), key=lambda item: item.name):
+                if (not path.is_symlink() and path.is_file()
+                        and path.suffix.lower() in RECORDING_SUFFIXES
+                        and path.name.lower() in kept_names):
+                    kept.append(path.name)
+    except OSError:
+        pass
+    for path in files:
+        try:
+            size = path.stat().st_size
+            path.unlink()
+            deleted += 1
+            freed += size
+        except OSError:
+            failed.append(path.name)
+    return {"deleted": deleted, "freed": freed, "failed": failed, "kept": kept}
+
+
 class AudioRecorder:
     def __init__(self, save_enabled: bool, save_dir: Path, logger):
         self.save_enabled = save_enabled

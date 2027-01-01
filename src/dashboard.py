@@ -16,6 +16,7 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
+from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any
 
@@ -25,6 +26,7 @@ from PIL import ImageTk
 from . import config
 from . import icons as icon_set
 from . import single_instance
+from .core.audio_bridge import clear_recordings as clear_recording_files, list_recording_files
 from .core.platform.base import parse_combo
 from .core.platform.factory import default_wechat_hotkey
 from .server import bind_tls, create_app, server_of
@@ -446,12 +448,21 @@ class VobeDashboard:
             fg=COLORS["cyan"], activebackground=COLORS["hover"], activeforeground=COLORS["cyan"],
             relief="flat", bd=0, padx=8, pady=1, cursor="hand2", font=(FONT_SANS, 9))
         self.save_btn.pack(side="right")
-        self.save_hint = tk.Label(card, text="调试用 · 默认关闭", bg=COLORS["panel"],
+        # 第二行：左侧提示，右侧“清空落盘”按钮与上方落盘开关右对齐。
+        action_row = tk.Frame(card, bg=COLORS["panel"])
+        action_row.pack(fill="x", pady=(4, 0))
+        self.save_hint = tk.Label(action_row, text="调试用 · 默认关闭", bg=COLORS["panel"],
                                   fg=COLORS["text_secondary"], font=(FONT_SANS, 9))
-        self.save_hint.pack(anchor="w", pady=(3, 0))
+        self.save_hint.pack(side="left", anchor="w")
+        self.clear_save_btn = tk.Button(
+            action_row, text="清空落盘", command=self.clear_recordings, bg=COLORS["hover"],
+            fg=COLORS["text_secondary"], activebackground=COLORS["hover"],
+            activeforeground=COLORS["red"], relief="flat", bd=0, padx=8, pady=1,
+            cursor="hand2", font=(FONT_SANS, 9))
+        self.clear_save_btn.pack(side="right")
         value = tk.Label(card, text="已关闭", bg=COLORS["panel"], fg=COLORS["text_disabled"],
                          font=(FONT_MONO, 11, "bold"))
-        value.pack(anchor="e")
+        value.pack(anchor="e", pady=(2, 0))
         return value
 
     def _apply_save_enabled_ui(self, enabled: bool) -> None:
@@ -492,6 +503,72 @@ class VobeDashboard:
             self.append_log(f"调试落盘已开启：下一次开始收音时写入 {save_path}/；调试结束请手动关闭")
         else:
             self.append_log("音频本地落盘已关闭（仅实时输出与上行统计）")
+
+    @staticmethod
+    def _fmt_bytes(size: int) -> str:
+        if size < 1024:
+            return f"{size} B"
+        if size < 1024 * 1024:
+            return f"{size / 1024:.1f} KB"
+        return f"{size / 1024 / 1024:.2f} MB"
+
+    def clear_recordings(self) -> None:
+        """清空本地落盘目录中的音频文件（二次确认，保留正在写入的当前文件）。"""
+        save_path = str(self.cfg.get("audio", {}).get("save_path", "recordings") or "recordings")
+        save_dir = Path(config.BASE_DIR) / save_path
+        active = ""
+        if self._server is not None:
+            active = str(getattr(getattr(self._server, "audio", None), "current_file", "") or "")
+        pending = list_recording_files(save_dir, keep={active} if active else None)
+        total_files = len(pending)
+        if active and (save_dir / active).is_file():
+            total_files += 1
+        if total_files == 0:
+            self.append_log(f"落盘目录为空：{save_path}/")
+            messagebox.showinfo("清空本地音频落盘", f"落盘目录为空，无需清空：\n{save_dir}",
+                                parent=self.root)
+            return
+        total_bytes = 0
+        for path in pending:
+            try:
+                total_bytes += path.stat().st_size
+            except OSError:
+                pass
+        active_note = f"\n\n当前正在写入的文件将保留：{active}" if active else ""
+        if not messagebox.askyesno(
+            "清空本地音频落盘",
+            f"确定要清空 {total_files} 个音频文件吗？\n"
+            f"目录：{save_dir}\n"
+            f"释放空间：约 {self._fmt_bytes(total_bytes)}\n"
+            f"此操作不可恢复。{active_note}",
+            parent=self.root,
+        ):
+            return
+        try:
+            if self._server is not None:
+                result = self._server.clear_recordings()
+            else:
+                result = clear_recording_files(save_dir, keep={active} if active else None)
+        except Exception as exc:
+            self.append_log(f"清空本地落盘失败: {exc}")
+            messagebox.showwarning("清空失败", f"清空本地音频落盘失败：\n{exc}", parent=self.root)
+            return
+        deleted = int(result.get("deleted", 0))
+        freed = int(result.get("freed", 0))
+        failed = list(result.get("failed", []))
+        kept = list(result.get("kept", []))
+        self.append_log(f"清空本地音频落盘：删除 {deleted} 个，释放 {self._fmt_bytes(freed)}"
+                        + (f"，失败 {len(failed)} 个" if failed else "")
+                        + (f"，保留 {kept[0]}" if kept else ""))
+        lines = [f"已删除 {deleted} 个音频文件，释放 {self._fmt_bytes(freed)}。",
+                 f"目录：{save_dir}"]
+        if kept:
+            lines.append(f"正在写入的文件已保留：{kept[0]}")
+        if failed:
+            lines.append(f"有 {len(failed)} 个文件未能删除：{', '.join(failed[:3])}")
+            messagebox.showwarning("清空未全部完成", "\n".join(lines), parent=self.root)
+        else:
+            messagebox.showinfo("清空完成", "\n".join(lines), parent=self.root)
 
     _DRIVER_STATES = {
         "ready": (COLORS["green"], "已就绪"),

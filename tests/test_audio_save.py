@@ -14,7 +14,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src import config, server  # noqa: E402
-from src.core.audio_bridge import AudioRecorder  # noqa: E402
+from src.core.audio_bridge import (  # noqa: E402
+    AudioRecorder,
+    clear_recordings,
+    list_recording_files,
+)
 
 
 class AudioSaveConfigTests(unittest.TestCase):
@@ -61,7 +65,64 @@ class AudioRecorderTests(unittest.TestCase):
             self.assertEqual(files[0].read_bytes(), b"hello")
 
 
+class ClearRecordingsTests(unittest.TestCase):
+    def test_clears_audio_files_keeps_other_files_dirs_and_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = Path(tmp) / "recordings"
+            save_dir.mkdir()
+            (save_dir / "vobe-1.webm").write_bytes(b"1234")
+            (save_dir / "vobe-2.opus").write_bytes(b"12")
+            (save_dir / "live.webm").write_bytes(b"active")
+            (save_dir / "note.txt").write_text("keep", encoding="utf-8")
+            (save_dir / "nested.webm").mkdir()
+            result = clear_recordings(save_dir, keep={"live.webm"})
+            self.assertEqual(result["deleted"], 2)
+            self.assertEqual(result["freed"], 6)
+            self.assertEqual(result["failed"], [])
+            self.assertEqual(result["kept"], ["live.webm"])
+            self.assertFalse((save_dir / "vobe-1.webm").exists())
+            self.assertFalse((save_dir / "vobe-2.opus").exists())
+            self.assertTrue((save_dir / "live.webm").exists())
+            self.assertTrue((save_dir / "note.txt").exists())
+            self.assertTrue((save_dir / "nested.webm").is_dir())
+
+    def test_list_and_clear_missing_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "not-created"
+            self.assertEqual(list_recording_files(missing), [])
+            result = clear_recordings(missing)
+            self.assertEqual(result, {"deleted": 0, "freed": 0, "failed": [], "kept": []})
+
+    def test_failed_unlink_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = Path(tmp) / "recordings"
+            save_dir.mkdir()
+            (save_dir / "vobe-locked.webm").write_bytes(b"123")
+            with mock.patch.object(Path, "unlink", side_effect=OSError("locked")):
+                result = clear_recordings(save_dir)
+            self.assertEqual(result["deleted"], 0)
+            self.assertEqual(result["failed"], ["vobe-locked.webm"])
+            self.assertTrue((save_dir / "vobe-locked.webm").exists())
+
+
 class ServerSaveToggleTests(unittest.TestCase):
+    def test_server_clear_recordings_keeps_active_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = Path(tmp) / "recordings"
+            save_dir.mkdir()
+            (save_dir / "old.webm").write_bytes(b"old-data")
+            (save_dir / "live.webm").write_bytes(b"live")
+            srv = object.__new__(server.VobeServer)
+            srv.logger = logging.getLogger("audio-test")
+            srv.audio = mock.Mock()
+            srv.audio.save_dir = save_dir
+            srv.audio.current_file = "live.webm"
+            result = srv.clear_recordings()
+            self.assertEqual(result["deleted"], 1)
+            self.assertEqual(result["kept"], ["live.webm"])
+            self.assertTrue((save_dir / "live.webm").exists())
+            self.assertFalse((save_dir / "old.webm").exists())
+
     def test_set_save_enabled_updates_runtime_and_persists(self):
         srv = object.__new__(server.VobeServer)
         srv.cfg = {"audio": {"save_enabled": False, "save_path": "recordings"}}

@@ -18,7 +18,7 @@ from aiohttp import web, WSMsgType
 import qrcode
 
 from . import auth, config
-from .core.audio_bridge import AudioRecorder
+from .core.audio_bridge import AudioRecorder, clear_recordings as clear_recording_files
 from .core.discovery import DiscoveryBroadcaster
 from .core.driver_check import inspect_driver, uninstall_driver
 from .core.platform.factory import create_backend, default_wechat_hotkey
@@ -374,6 +374,14 @@ class VobeServer:
             raise
         self.logger.info("配对码已更换（已连接会话保持，新连接需使用新配对码）")
         return new_code
+
+    def clear_recordings(self) -> dict:
+        """清空本地落盘音频文件；正在写入的当前文件保留，不影响本次收音。"""
+        active = str(getattr(self.audio, "current_file", "") or "")
+        result = clear_recording_files(self.audio.save_dir, keep={active} if active else None)
+        self.logger.info("清空本地音频落盘：删除=%s 释放=%s 失败=%s",
+                         result["deleted"], result["freed"], len(result["failed"]))
+        return result
 
     def set_save_enabled(self, enabled: bool) -> bool:
         """调试用热切换音频本地落盘，立即更新运行时并写回 config.json。"""
