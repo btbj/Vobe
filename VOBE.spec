@@ -25,6 +25,7 @@ hiddenimports = [
     'sounddevice',
     'av',
     'numpy',
+    'src.core.driver_check',
 ]
 if IS_WIN:
     hiddenimports.extend([

@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VOBE UI 设计稿 V1.1 · 本地驱动模块</title>
+<style>
+  :root {
+    --bg-canvas: #0A0B0E;
+    --bg-base: #121417;
+    --bg-surface: #1C1F24;
+    --bg-surface-hover: #252930;
+    --bg-log: #0D0F12;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-active: rgba(0, 229, 255, 0.4);
+    --accent-cyan: #00E5FF;
+    --accent-green: #10B981;
+    --accent-amber: #F59E0B;
+    --accent-red: #EF4444;
+    --text-primary: #F3F4F6;
+    --text-secondary: #9CA3AF;
+    --text-disabled: #4B5563;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg-canvas); color: var(--text-primary);
+    font-family: var(--font-sans); line-height: 1.5; padding: 32px 20px 64px;
+  }
+  .wrap { max-width: 1280px; margin: 0 auto; }
+
+  /* ===== 头部 ===== */
+  .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px;
+    border-bottom: 1px solid var(--border-subtle); padding-bottom: 20px; margin-bottom: 28px; }
+  .header h1 { font-size: 26px; font-weight: 700; letter-spacing: .5px; display: flex; align-items: center; gap: 12px; }
+  .badge { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 99px;
+    background: rgba(0,229,255,.12); color: var(--accent-cyan); border: 1px solid rgba(0,229,255,.25); }
+  .header p { color: var(--text-secondary); font-size: 14px; margin-top: 6px; max-width: 640px; }
+  .note { color: var(--text-secondary); font-size: 13px; }
+
+  .section { margin-bottom: 44px; }
+  .section-heading { font-size: 18px; font-weight: 600; margin-bottom: 16px; display: flex; align-items: center; gap: 10px; }
+  .section-heading::before { content: ""; display: inline-block; width: 4px; height: 18px; background: var(--accent-cyan); border-radius: 2px; }
+  .section-heading span { color: var(--text-secondary); font-size: 12px; font-weight: 400; }
+
+  /* ===== 变更说明卡片 ===== */
+  .change-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .change-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 18px; }
+  .change-card b { display: block; margin-bottom: 6px; font-size: 14px; }
+  .change-card p { color: var(--text-secondary); font-size: 13px; }
+
+  /* ===== 桌面看板框架 ===== */
+  .desktop-frame { background: var(--bg-base); border: 1px solid var(--border-subtle); border-radius: 16px;
+    overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.6); margin-bottom: 28px; }
+  .desktop-topbar { background: #16191D; height: 54px; padding: 0 24px; display: flex; align-items: center;
+    justify-content: space-between; border-bottom: 1px solid var(--border-subtle); }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: 1px; }
+  .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent-green); box-shadow: 0 0 10px var(--accent-green); }
+  .topbar-meta { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--text-secondary); }
+  .pill { padding: 4px 10px; border-radius: 6px; background: var(--bg-surface); border: 1px solid var(--border-subtle);
+    color: var(--text-primary); font-family: var(--font-mono); font-size: 12px; }
+  .pill.green { background: rgba(16,185,129,.12); border-color: rgba(16,185,129,.3); color: var(--accent-green); }
+
+  .desktop-body { padding: 24px; display: grid; grid-template-columns: 320px 1fr; gap: 20px; }
+  .card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 20px; }
+  .card-title { font-size: 13px; font-weight: 600; color: var(--text-secondary); letter-spacing: .6px;
+    margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
+  .card-title .sub { color: var(--text-disabled); font-size: 11px; font-weight: 400; }
+
+  .left-col { display: flex; flex-direction: column; gap: 20px; }
+  .right-col { display: flex; flex-direction: column; gap: 20px; }
+
+  .qr-wrapper { background: #fff; padding: 16px; border-radius: 12px; width: 200px; height: 200px;
+    margin: 0 auto 18px; display: flex; align-items: center; justify-content: center; }
+  .url-box { background: var(--bg-base); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px 12px;
+    display: flex; justify-content: space-between; align-items: center; font-family: var(--font-mono); font-size: 12px; margin-bottom: 14px; }
+  .copy-btn { background: var(--bg-surface-hover); color: var(--accent-cyan); border: 1px solid rgba(0,229,255,.2);
+    border-radius: 5px; padding: 3px 8px; font-size: 11px; cursor: pointer; }
+  .pair-code-box { text-align: center; background: rgba(0,229,255,.05); border: 1px solid rgba(0,229,255,.2);
+    border-radius: 10px; padding: 12px; margin-bottom: 14px; }
+  .pair-code-label { font-size: 11px; color: var(--text-secondary); margin-bottom: 4px; }
+  .pair-code { font-family: var(--font-mono); font-size: 30px; font-weight: 700; letter-spacing: 8px; color: var(--accent-cyan); padding-left: 8px; }
+
+  .metrics-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .metric-card { background: var(--bg-base); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 16px; }
+  .metric-label { font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }
+  .metric-value { font-size: 17px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .metric-sub { font-size: 11px; color: var(--text-secondary); font-family: var(--font-mono); margin-top: 6px; }
+
+  /* ===== 本地驱动模块 ===== */
+  .driver-list { display: flex; flex-direction: column; gap: 12px; }
+  .driver-row { display: flex; justify-content: space-between; align-items: center; gap: 14px;
+    background: var(--bg-base); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px 16px; }
+  .driver-row.offline { opacity: .55; }
+  .driver-main { display: flex; gap: 12px; min-width: 0; }
+  .driver-icon { width: 34px; height: 34px; border-radius: 9px; background: var(--bg-surface-hover);
+    display: flex; align-items: center; justify-content: center; font-size: 15px; flex-shrink: 0; }
+  .driver-name { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .platform-tag { font-size: 10px; color: var(--text-secondary); border: 1px solid var(--border-subtle);
+    border-radius: 5px; padding: 1px 6px; font-family: var(--font-mono); }
+  .driver-sub { font-size: 11px; color: var(--text-secondary); font-family: var(--font-mono); margin-top: 3px; }
+  .driver-side { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .dot.green { background: var(--accent-green); box-shadow: 0 0 8px var(--accent-green); }
+  .dot.amber { background: var(--accent-amber); box-shadow: 0 0 8px var(--accent-amber); }
+  .dot.red { background: var(--accent-red); box-shadow: 0 0 8px var(--accent-red); }
+  .dot.gray { background: var(--text-disabled); }
+
+  .status-badge { font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+  .status-badge.ok { color: var(--accent-green); }
+  .status-badge.miss { color: var(--accent-red); }
+  .status-badge.partial { color: var(--accent-amber); }
+  .status-badge.ref { color: var(--text-disabled); }
+
+  .guide-btn { background: transparent; color: var(--accent-cyan); border: 1px solid rgba(0,229,255,.35);
+    border-radius: 7px; padding: 6px 12px; font-size: 12px; cursor: pointer; font-family: var(--font-sans); }
+  .guide-btn:hover { background: rgba(0,229,255,.08); }
+  .ready-pill { font-size: 12px; color: var(--accent-green); background: rgba(16,185,129,.1);
+    border: 1px solid rgba(16,185,129,.3); border-radius: 7px; padding: 6px 12px; }
+
+  .driver-hint { margin-top: 12px; font-size: 11px; color: var(--text-secondary); display: flex; gap: 8px; }
+
+  /* 配置区 */
+  .config-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  .config-item { background: var(--bg-base); border: 1px solid var(--border-subtle); border-radius: 10px;
+    padding: 14px 16px; display: flex; justify-content: space-between; align-items: center; }
+  .config-item label { font-size: 13px; display: block; }
+  .config-item span.sub { font-size: 11px; color: var(--text-secondary); }
+
+  .log-drawer { background: var(--bg-log); border-top: 1px solid var(--border-subtle); padding: 14px 24px;
+    font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); }
+  .log-header { display: flex; justify-content: space-between; color: var(--text-primary); margin-bottom: 10px; }
+  .log-line { padding: 2px 0; }
+  .log-time { color: #6B7280; }
+  .log-warn { color: var(--accent-amber); }
+
+  /* ===== 表格规范 ===== */
+  table { width: 100%; border-collapse: collapse; background: var(--bg-surface); border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; padding: 12px 14px; border-top: 1px solid var(--border-subtle); font-size: 13px; vertical-align: top; }
+  th { color: var(--text-secondary); font-size: 12px; font-weight: 600; border-top: 0; }
+  td code, .mono { font-family: var(--font-mono); font-size: 12px; color: var(--accent-cyan); }
+  .cmd-block { background: var(--bg-base); border: 1px solid var(--border-subtle); border-radius: 8px;
+    padding: 10px 12px; font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); margin-top: 6px; }
+
+  .json-card { background: var(--bg-base); border: 1px solid var(--border-subtle); border-radius: 12px;
+    padding: 18px; font-family: var(--font-mono); font-size: 12.5px; color: var(--text-secondary); overflow-x: auto; }
+  .json-card .k { color: var(--accent-cyan); }
+  .json-card .c { color: var(--text-disabled); }
+
+  .rule-list { display: flex; flex-direction: column; gap: 12px; }
+  .rule-item { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 16px 18px; }
+  .rule-item b { font-size: 13px; display: block; margin-bottom: 4px; }
+  .rule-item p { color: var(--text-secondary); font-size: 13px; }
+
+  @media (max-width: 980px) { .desktop-body { grid-template-columns: 1fr; } .metrics-grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===== 头部 ===== -->
+  <header class="header">
+    <div>
+      <h1>VOBE UI 设计稿 <span class="badge">V1.1 · 本地驱动模块</span></h1>
+      <p>在电脑端看板「实时链路监控」与「快捷配置」之间新增「本地驱动」卡片：展示当前平台声卡桥接组件的检测状态；未安装时按平台给出官方下载入口或配置命令。手机端遥控器本期不改动。</p>
+    </div>
+  </header>
+
+  <!-- ===== 1. 本次变更 ===== -->
+  <section class="section">
+    <div class="section-heading">1. 设计变更说明 <span>对比 V1.0 看板</span></div>
+    <div class="change-grid">
+      <div class="change-card">
+        <b>新增模块位置</b>
+        <p>右侧栏顺序固定为：<code>实时链路监控</code> → <code>本地驱动</code> → <code>快捷配置</code>；底部诊断日志不变。</p>
+      </div>
+      <div class="change-card">
+        <b>三平台并列展示</b>
+        <p>每行对应一个平台的桥接组件（VB-Cable / BlackHole / PulseAudio 虚拟 sink）；仅当前运行的操作系统实时检测，其余两行置灰作为参考信息。</p>
+      </div>
+      <div class="change-card">
+        <b>未安装引导</b>
+        <p>Windows / macOS 行提供「前往下载」按钮跳转官方站点；Linux 行无安装包，展示创建虚拟 sink 的命令片段并支持复制。</p>
+      </div>
+      <div class="change-card">
+        <b>状态不阻断主流程</b>
+        <p>驱动缺失只影响“手机声音 → 语音输入法”链路；服务、扫码、键鼠操控、录音落盘不受影响，状态以颜色 + 图标 + 文字三重表达。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 2. 看板原型 A：当前平台未安装（引导态） ===== -->
+  <section class="section">
+    <div class="section-heading">2. 看板原型 A · Windows 未安装 VB-Cable（引导态）<span>红色未安装 + 下载入口</span></div>
+    <div class="desktop-frame">
+      <div class="desktop-topbar">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span>VOBE</span>
+          <span class="pill green" style="font-size:11px;">● 服务运行中</span>
+        </div>
+        <div class="topbar-meta">
+          <span class="pill">Windows 10/11</span>
+          <span class="pill">v1.1.0</span>
+        </div>
+      </div>
+
+      <div class="desktop-body">
+        <!-- 左：扫码入口（不变） -->
+        <div class="left-col">
+          <div class="card">
+            <div class="card-title"><span>扫码连接入口</span><span style="color:var(--accent-green); font-size:11px;">HTTP + WS</span></div>
+            <div class="qr-wrapper">
+              <svg width="170" height="170" viewBox="0 0 29 29" fill="#111827" xmlns="http://www.w3.org/2000/svg">
+                <rect width="7" height="7" x="0" y="0" rx="1"/><rect width="5" height="5" x="1" y="1" fill="#fff"/><rect width="3" height="3" x="2" y="2"/>
+                <rect width="7" height="7" x="22" y="0" rx="1"/><rect width="5" height="5" x="23" y="1" fill="#fff"/><rect width="3" height="3" x="24" y="2"/>
+                <rect width="7" height="7" x="0" y="22" rx="1"/><rect width="5" height="5" x="1" y="23" fill="#fff"/><rect width="3" height="3" x="2" y="24"/>
+                <path d="M9 1h2v2H9zm4 0h3v2h-3zm5 0h2v4h-2zm-9 4h4v2H9zm6 0h2v3h-2zm-6 4h2v4H9zm4 0h5v2h-5zm7 0h3v2h-3zm4 0h2v5h-2zm-14 4h2v2H9zm3 2h4v2h-4zm6-2h2v4h-2zm4 2h3v2h-3zm-20-6h3v2H2zm4 0h2v3H6zm-4 4h2v4H2zm4 2h2v2H6zm3 3h3v2H9zm5 0h2v4h-2zm4 2h5v2h-5zm6-2h3v4h-3zm-11 4h2v2h-2zm4 0h3v2h-3zm5 0h2v2h-2zM9 22h2v5H9zm4 2h4v3h-4zm6-2h2v2h-2zm4 2h4v3h-4z"/>
+              </svg>
+            </div>
+            <div class="url-box"><span>https://192.168.1.105:8080</span><button class="copy-btn">复制</button></div>
+            <div class="pair-code-box">
+              <div class="pair-code-label">6 位配对码（鉴权用）</div>
+              <div class="pair-code">842916</div>
+            </div>
+            <div class="note">当前网卡：WLAN · 192.168.1.105</div>
+          </div>
+        </div>
+
+        <!-- 右：监控 → 本地驱动 → 配置 -->
+        <div class="right-col">
+          <!-- 实时链路监控（不变） -->
+          <div class="card">
+            <div class="card-title"><span>实时链路监控</span></div>
+            <div class="metrics-grid">
+              <div class="metric-card">
+                <div class="metric-label">手机端连接状态</div>
+                <div class="metric-value" style="color:var(--accent-green);"><span class="dot green"></span> 已连接</div>
+                <div class="metric-sub">192.168.1.88 · 00:14:32</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">音频上行状态</div>
+                <div class="metric-value" style="color:var(--accent-amber);"><span class="dot amber"></span> 采集中</div>
+                <div class="metric-sub">WebM/Opus · 142 分片</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">最近键鼠指令</div>
+                <div class="metric-value" style="color:var(--accent-cyan); font-family:var(--font-mono);">Ctrl + C</div>
+                <div class="metric-sub">10:42:18 · 注入成功</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 本地驱动（新增） -->
+          <div class="card">
+            <div class="card-title">
+              <span>本地驱动 · 声卡桥接</span>
+              <span class="sub">仅检测当前平台，其余为参考</span>
+            </div>
+            <div class="driver-list">
+
+              <!-- Windows：当前平台 · 未安装 -->
+              <div class="driver-row">
+                <div class="driver-main">
+                  <div class="driver-icon">🎧</div>
+                  <div>
+                    <div class="driver-name">VB-Cable <span class="platform-tag">Windows · 当前</span></div>
+                    <div class="driver-sub">期望端点：CABLE Input（播放）/ CABLE Output（录音）</div>
+                  </div>
+                </div>
+                <div class="driver-side">
+                  <span class="status-badge miss"><span class="dot red"></span> 未安装</span>
+                  <button class="guide-btn">前往下载 ↗</button>
+                </div>
+              </div>
+
+              <!-- macOS：其他平台 · 置灰参考 -->
+              <div class="driver-row offline">
+                <div class="driver-main">
+                  <div class="driver-icon">🔊</div>
+                  <div>
+                    <div class="driver-name">BlackHole 2ch <span class="platform-tag">macOS</span></div>
+                    <div class="driver-sub">期望端点：BlackHole 2ch（播放 / 录音同一端）</div>
+                  </div>
+                </div>
+                <div class="driver-side">
+                  <span class="status-badge ref"><span class="dot gray"></span> 其他平台 · 参考</span>
+                </div>
+              </div>
+
+              <!-- Linux：其他平台 · 置灰参考 -->
+              <div class="driver-row offline">
+                <div class="driver-main">
+                  <div class="driver-icon">📦</div>
+                  <div>
+                    <div class="driver-name">PulseAudio 虚拟 sink <span class="platform-tag">Linux</span></div>
+                    <div class="driver-sub">期望端点：vobe_sink / vobe_sink.monitor</div>
+                  </div>
+                </div>
+                <div class="driver-side">
+                  <span class="status-badge ref"><span class="dot gray"></span> 其他平台 · 参考</span>
+                </div>
+              </div>
+            </div>
+            <div class="driver-hint">
+              <span>⚠</span>
+              <span>未检测到匹配的虚拟声卡端点：手机声音无法送入语音输入法；录音落盘与键鼠操控不受影响。安装后重新打开 VOBE 即可自动识别。</span>
+            </div>
+          </div>
+
+          <!-- 快捷配置（不变） -->
+          <div class="card">
+            <div class="card-title"><span>快捷配置（config.json）</span></div>
+            <div class="config-grid">
+              <div class="config-item">
+                <div><label>鼠标灵敏度</label><span class="sub">范围 0.2 - 3.0</span></div>
+                <span class="pill" style="color:var(--accent-cyan);">1.2x</span>
+              </div>
+              <div class="config-item">
+                <div><label>语音输入法热键</label><span class="sub">点击修改 · 保存即生效</span></div>
+                <span class="pill">Ctrl+Win · 按住</span>
+              </div>
+              <div class="config-item">
+                <div><label>音频本地落盘</label><span class="sub">./recordings/</span></div>
+                <span class="pill green">已开启</span>
+              </div>
+              <div class="config-item">
+                <div><label>默认麦克风切换</label><span class="sub">依赖本地驱动识别</span></div>
+                <span class="pill" style="color:var(--text-secondary);">关闭</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="log-drawer">
+        <div class="log-header">
+          <span>▸ 诊断日志（已过滤高频 mouse_move 坐标）</span>
+          <span style="font-size:11px; color:var(--text-secondary);">logs/</span>
+        </div>
+        <div class="log-line"><span class="log-time">[10:41:02]</span> VOBE HTTP+WS 服务已监听 0.0.0.0:8080</div>
+        <div class="log-line"><span class="log-time">[10:41:19]</span> 客户端 192.168.1.88 鉴权通过</div>
+        <div class="log-line"><span class="log-time">[10:42:10]</span> <span class="log-warn">[DRIVER]</span> 未找到输出设备（关键字 CABLE Input），实时输出不可用</div>
+        <div class="log-line"><span class="log-time">[10:42:18]</span> 执行组合键注入：ctrl+c</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 3. 看板原型 B：当前平台已就绪 ===== -->
+  <section class="section">
+    <div class="section-heading">3. 看板原型 B · 驱动已就绪（绿色完成态）<span>端点匹配成功，无下载按钮</span></div>
+    <div class="desktop-frame">
+      <div class="desktop-topbar">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span>VOBE</span>
+          <span class="pill green" style="font-size:11px;">● 服务运行中</span>
+        </div>
+        <div class="topbar-meta">
+          <span class="pill">Windows 10/11</span>
+          <span class="pill">v1.1.0</span>
+        </div>
+      </div>
+      <div class="desktop-body">
+        <div class="left-col">
+          <div class="card">
+            <div class="card-title"><span>扫码连接入口</span></div>
+            <div class="qr-wrapper">
+              <svg width="170" height="170" viewBox="0 0 29 29" fill="#111827" xmlns="http://www.w3.org/2000/svg">
+                <rect width="7" height="7" x="0" y="0" rx="1"/><rect width="5" height="5" x="1" y="1" fill="#fff"/><rect width="3" height="3" x="2" y="2"/>
+                <rect width="7" height="7" x="22" y="0" rx="1"/><rect width="5" height="5" x="23" y="1" fill="#fff"/><rect width="3" height="3" x="24" y="2"/>
+                <rect width="7" height="7" x="0" y="22" rx="1"/><rect width="5" height="5" x="1" y="23" fill="#fff"/><rect width="3" height="3" x="2" y="24"/>
+                <path d="M9 1h2v2H9zm4 0h3v2h-3zm5 0h2v4h-2zm-9 4h4v2H9zm6 0h2v3h-2zm-6 4h2v4H9zm4 0h5v2h-5zm7 0h3v2h-3zm4 0h2v5h-2zm-14 4h2v2H9zm3 2h4v2h-4zm6-2h2v4h-2zm4 2h3v2h-3zm-20-6h3v2H2zm4 0h2v3H6zm-4 4h2v4H2zm4 2h2v2H6zm3 3h3v2H9zm5 0h2v4h-2zm4 2h5v2h-5zm6-2h3v4h-3zm-11 4h2v2h-2zm4 0h3v2h-3zm5 0h2v2h-2zM9 22h2v5H9zm4 2h4v3h-4zm6-2h2v2h-2zm4 2h4v3h-4z"/>
+              </svg>
+            </div>
+            <div class="url-box"><span>https://192.168.1.105:8080</span><button class="copy-btn">复制</button></div>
+            <div class="pair-code-box">
+              <div class="pair-code-label">6 位配对码（鉴权用）</div>
+              <div class="pair-code">842916</div>
+            </div>
+          </div>
+        </div>
+        <div class="right-col">
+          <div class="card">
+            <div class="card-title"><span>实时链路监控</span></div>
+            <div class="metrics-grid">
+              <div class="metric-card">
+                <div class="metric-label">手机端连接状态</div>
+                <div class="metric-value" style="color:var(--accent-green);"><span class="dot green"></span> 已连接</div>
+                <div class="metric-sub">192.168.1.88 · 00:02:10</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">音频上行状态</div>
+                <div class="metric-value" style="color:var(--text-disabled);"><span class="dot gray"></span> 待机</div>
+                <div class="metric-sub">WebM/Opus · 0 分片</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">最近键鼠指令</div>
+                <div class="metric-value" style="color:var(--text-disabled);">—</div>
+                <div class="metric-sub">暂无记录</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>本地驱动 · 声卡桥接</span>
+              <span class="sub">仅检测当前平台，其余为参考</span>
+            </div>
+            <div class="driver-list">
+              <div class="driver-row">
+                <div class="driver-main">
+                  <div class="driver-icon">🎧</div>
+                  <div>
+                    <div class="driver-name">VB-Cable <span class="platform-tag">Windows · 当前</span></div>
+                    <div class="driver-sub">已识别：CABLE Input · CABLE Output</div>
+                  </div>
+                </div>
+                <div class="driver-side">
+                  <span class="ready-pill"><span class="dot green" style="margin-right:6px;"></span>已就绪</span>
+                </div>
+              </div>
+              <div class="driver-row offline">
+                <div class="driver-main">
+                  <div class="driver-icon">🔊</div>
+                  <div>
+                    <div class="driver-name">BlackHole 2ch <span class="platform-tag">macOS</span></div>
+                    <div class="driver-sub">期望端点：BlackHole 2ch</div>
+                  </div>
+                </div>
+                <div class="driver-side"><span class="status-badge ref"><span class="dot gray"></span> 其他平台 · 参考</span></div>
+              </div>
+              <div class="driver-row offline">
+                <div class="driver-main">
+                  <div class="driver-icon">📦</div>
+                  <div>
+                    <div class="driver-name">PulseAudio 虚拟 sink <span class="platform-tag">Linux</span></div>
+                    <div class="driver-sub">期望端点：vobe_sink / vobe_sink.monitor</div>
+                  </div>
+                </div>
+                <div class="driver-side"><span class="status-badge ref"><span class="dot gray"></span> 其他平台 · 参考</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title"><span>快捷配置（config.json）</span></div>
+            <div class="config-grid">
+              <div class="config-item">
+                <div><label>鼠标灵敏度</label><span class="sub">范围 0.2 - 3.0</span></div>
+                <span class="pill" style="color:var(--accent-cyan);">1.2x</span>
+              </div>
+              <div class="config-item">
+                <div><label>语音输入法热键</label><span class="sub">点击修改 · 保存即生效</span></div>
+                <span class="pill">Ctrl+Win · 按住</span>
+              </div>
+              <div class="config-item">
+                <div><label>音频本地落盘</label><span class="sub">./recordings/</span></div>
+                <span class="pill green">已开启</span>
+              </div>
+              <div class="config-item">
+                <div><label>默认麦克风切换</label><span class="sub">配对后自动切换</span></div>
+                <span class="pill green">已启用</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 4. 三平台驱动引导对照 ===== -->
+  <section class="section">
+    <div class="section-heading">4. 三平台驱动检测与引导对照 <span>状态判定依据与跳转目标</span></div>
+    <table>
+      <thead>
+        <tr>
+          <th>平台</th><th>桥接组件</th><th>期望端点（关键字匹配）</th><th>检测依据</th><th>未安装时引导动作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="platform-tag">Windows</span></td>
+          <td><b>VB-Cable</b><br><span class="note">VB-Audio Virtual Cable</span></td>
+          <td><code>CABLE Input</code>（播放端）<br><code>CABLE Output</code>（录音端）</td>
+          <td>sounddevice 枚举输出/输入设备，按默认关键字匹配；复用实时输出与默认麦克风切换的同一套枚举结果。</td>
+          <td>「前往下载」按钮调用系统浏览器打开 VB-Audio 官方站点：<br><span class="mono">https://vb-audio.com/Cable/</span><br>安装后需重启 VOBE 重新枚举。</td>
+        </tr>
+        <tr>
+          <td><span class="platform-tag">macOS</span></td>
+          <td><b>BlackHole 2ch</b><br><span class="note">可选辅助：SwitchAudioSource CLI</span></td>
+          <td><code>BlackHole 2ch</code>（播放 / 录音同一端）</td>
+          <td>CoreAudio 设备枚举按关键字匹配；默认麦克风切换另依赖 <code>SwitchAudioSource</code>，CLI 缺失时在次级提示中说明。</td>
+          <td>「前往下载」跳转 BlackHole 官方站点：<br><span class="mono">https://existential.audio/blackhole/</span><br>CLI 提示：<code>brew install switchaudio-osx</code></td>
+        </tr>
+        <tr>
+          <td><span class="platform-tag">Linux</span></td>
+          <td><b>PulseAudio / PipeWire 虚拟 sink</b><br><span class="note">无第三方安装包，运行时创建</span></td>
+          <td><code>vobe_sink</code>（输出 sink）<br><code>vobe_sink.monitor</code>（录音源）</td>
+          <td><code>pactl list sources / sinks</code> 按名称匹配；检测不到 <code>pactl</code> 时单独提示缺少 PulseAudio/PipeWire-pulse。</td>
+          <td>展开命令片段，「复制命令」写入剪贴板：
+            <div class="cmd-block">pactl load-module module-null-sink sink_name=vobe_sink \<br>&nbsp;&nbsp;sink_properties=device.description=VOBE-Mic<br>pactl set-default-source vobe_sink.monitor</div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===== 5. 状态数据契约 ===== -->
+  <section class="section">
+    <div class="section-heading">5. 状态接口数据契约 <span>/api/status 新增 audio_driver 字段</span></div>
+    <div class="json-card">
+<span class="c">// /api/status 返回结构（节选）</span><br>
+{<br>
+&nbsp;&nbsp;<span class="k">"audio_driver"</span>: {<br>
+&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"platform"</span>: <span class="c">"windows"</span>,<br>
+&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"drivers"</span>: [<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"id"</span>: <span class="c">"windows"</span>,<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"name"</span>: <span class="c">"VB-Cable"</span>,<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"state"</span>: <span class="c">"missing"</span>,<span class="c">  // ready | partial | missing | unavailable</span><br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"endpoints"</span>: [<span class="c">"CABLE Input"</span>, <span class="c">"CABLE Output"</span>],<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"matched"</span>: [],<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"message"</span>: <span class="c">"未找到输出设备（关键字 CABLE Input）"</span>,<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"guide_url"</span>: <span class="c">"https://vb-audio.com/Cable/"</span>,<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"guide_cmd"</span>: <span class="c">null</span><br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;},<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"id"</span>: <span class="c">"macos"</span>,<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"state"</span>: <span class="c">"unavailable"</span>,<span class="c"> // 非当前平台：置灰参考</span><br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="k">"guide_url"</span>: <span class="c">"https://existential.audio/blackhole/"</span><br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;}<br>
+&nbsp;&nbsp;&nbsp;&nbsp;]<br>
+&nbsp;&nbsp;}<br>
+}
+    </div>
+    <div class="change-grid" style="margin-top:16px;">
+      <div class="change-card"><b>ready 已就绪</b><p>当前平台关键字匹配到可用端点；绿色圆点 + 「已就绪」，不展示下载按钮。</p></div>
+      <div class="change-card"><b>partial 部分匹配</b><p>只匹配到播放端或录音端其一；琥珀色提示检查接线、设备名，或核对 config 关键字。</p></div>
+      <div class="change-card"><b>missing 未安装</b><p>枚举不到任何匹配端点；红色，展示平台对应的下载入口或命令。</p></div>
+      <div class="change-card"><b>unavailable 非当前平台</b><p>其余两个平台行置灰，仅展示组件名、期望端点与参考链接，不做实时检测。</p></div>
+    </div>
+  </section>
+
+  <!-- ===== 6. 交互与边界规则 ===== -->
+  <section class="section">
+    <div class="section-heading">6. 交互与边界规则 <span>开发落地时遵循</span></div>
+    <div class="rule-list">
+      <div class="rule-item">
+        <b>按钮行为</b>
+        <p>Windows / macOS「前往下载」点击后由系统浏览器打开官方 URL（`webbrowser.open`）；Linux「复制命令」把 sink 创建命令写入剪贴板，命令旁附简短说明。所有按钮在 `unavailable` 置灰态下不可点。</p>
+      </div>
+      <div class="rule-item">
+        <b>检测时机</b>
+        <p>服务启动后枚举一次，并在每次 `audio_start` / 状态轮询周期内复算；驱动安装后无需重启程序即可在下次轮询中刷新状态。</p>
+      </div>
+      <div class="rule-item">
+        <b>端点名不一致</b>
+        <p>设备已安装但系统里显示名与默认关键字不同（如品牌、版本号差异），归为 `partial` 或 `missing`，文案引导在 `config.json` 修改 `audio.output_device_keyword` / `audio.input_device_keyword`。</p>
+      </div>
+      <div class="rule-item">
+        <b>不阻断主链路</b>
+        <p>驱动缺失时不弹阻断式对话框；状态卡内联提示即可。WebSocket 连接、键鼠注入、录音落盘保持可用，诊断日志写入 `[DRIVER]` 级别告警。</p>
+      </div>
+      <div class="rule-item">
+        <b>手机端无改动</b>
+        <p>本期仅调整电脑端看板；手机 H5 的状态、触控板、快捷键、语音按钮布局沿用 V1.0 设计，不新增驱动相关入口。</p>
+      </div>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

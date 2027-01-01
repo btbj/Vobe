@@ -16,6 +16,7 @@ vobe/
 │   ├── single_instance.py   # 单实例锁（Windows 互斥体 / POSIX flock）
 │   ├── core/
 │   │   ├── audio_bridge.py   # 音频分片接收与落盘
+│   │   ├── driver_check.py   # 本地声卡桥接驱动检测、状态与卸载引导
 │   │   └── platform/
 │   │       ├── base.py       # 跨平台抽象接口与组合键解析
 │   │       ├── factory.py    # 平台后端选择与平台默认值
@@ -31,6 +32,7 @@ vobe/
 │   └── app.js
 ├── tests/
 │   └── test_platform.py     # 跨平台平台层单元测试（mock CLI，不依赖真实 mac/Linux）
+│   └── test_driver_check.py # 声卡驱动检测状态机与卸载引导测试
 ├── recordings/              # 上传音频保存目录
 └── logs/
 ```
@@ -72,6 +74,7 @@ python -m src.main
 - 触控板与滚轮抬起惯性衰减、前后端配置读取。
 - 二期优化：手机端灵敏度/滚轮灵敏度滑块（运行期写回 config.json）、录音电平条与峰值诊断、默认麦克风自动切换/恢复（Windows COM，可配置 `audio.auto_switch_input`）、虚拟声卡实时输出（PyAV 解码 WebM/Opus → sounddevice 写入 CABLE Input，`audio.rt_output_enabled` 控制）、电脑看板语音输入法热键点击热修改（触发类型/交互模式/组合键）、手机端按热键模式发送对应标签并支持按住/单击两种交互、可选 UDP 局域网发现（`discovery.enabled`）、连接设备列表与默认输入状态展示。
 - 平台抽象层隔离各系统专有调用，已提供 Windows（SendInput + COM）、macOS（Quartz CGEvent + SwitchAudioSource）、Linux（X11 XTest + pactl）三个后端。
+- 电脑看板「本地驱动」卡片：只检测当前平台的声卡桥接组件（VB-Cable / BlackHole 2ch / PulseAudio 虚拟 sink），展示就绪、部分匹配、未安装状态；未安装时跳转官方下载页或复制创建命令，已就绪时提供卸载入口（Windows 调用系统卸载程序，macOS 复制 Homebrew 卸载命令，Linux 卸载对应 null-sink 模块）。
 
 ## macOS / Linux 运行说明
 
@@ -128,7 +131,7 @@ py -m PyInstaller VOBE.spec --noconfirm --clean
 
 ```powershell
 python selftest.py
-python -m unittest tests.test_platform -v
+python -m unittest tests.test_platform tests.test_driver_check -v
 ```
 
-自检脚本会启动本地服务模拟客户端，验证鉴权、状态接口和音频二进制帧接收；`tests/test_platform.py` 覆盖平台工厂选择、组合键解析、macOS / Linux 键表、`pactl` 解析、默认麦克风切换 mock 与看板热键校验。
+自检脚本会启动本地服务模拟客户端，验证鉴权、状态接口和音频二进制帧接收；`tests/test_platform.py` 覆盖平台工厂选择、组合键解析、macOS / Linux 键表、`pactl` 解析、默认麦克风切换 mock 与看板热键校验；`tests/test_driver_check.py` 覆盖各平台驱动就绪/部分匹配/未安装状态与卸载引导。

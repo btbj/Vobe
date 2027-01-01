@@ -20,6 +20,7 @@ import qrcode
 from . import auth, config
 from .core.audio_bridge import AudioRecorder
 from .core.discovery import DiscoveryBroadcaster
+from .core.driver_check import inspect_driver, uninstall_driver
 from .core.platform.factory import create_backend, default_wechat_hotkey
 from .core.rt_output import RealtimeAudioOutput
 
@@ -62,6 +63,8 @@ class VobeServer:
         ]
         self._cert_pair: tuple[Path, Path] | None = None
         self._tls_bound = False
+        self._driver_status: dict[str, Any] | None = None
+        self._driver_at = 0.0
         self._startup_log: list[str] = [
             f"server constructed self={id(self)} module={__name__} pid={os.getpid()}",
             f"dashboard_module={getattr(sys.modules.get('src.dashboard'), '__file__', 'missing')}",
@@ -339,6 +342,25 @@ class VobeServer:
         self._default_input_message = message
         self.logger.info("默认麦克风恢复: %s", message)
 
+    # ---- 本地驱动（声卡桥接）检测与卸载 ----
+    def driver_status(self) -> dict[str, Any]:
+        """返回当前平台声卡驱动状态，结果带 5 秒缓存避免高频枚举。"""
+        now = time.time()
+        if self._driver_status is not None and now - self._driver_at < 5:
+            return self._driver_status
+        self._driver_status = inspect_driver(self.cfg)
+        self._driver_at = now
+        return self._driver_status
+
+    def uninstall_driver(self) -> tuple[bool, str]:
+        """执行当前平台驱动卸载动作，并强制刷新检测缓存。"""
+        desc = self.driver_status()
+        ok, message = uninstall_driver(desc)
+        self._driver_status = None
+        self._driver_at = 0.0
+        self.logger.info("驱动卸载: ok=%s %s", ok, message)
+        return ok, message
+
     def _discovery_info(self) -> dict[str, Any]:
         return {
             "name": "VOBE",
@@ -474,6 +496,7 @@ class VobeServer:
             "connected": self._ws_count,
             "clients": list(self._clients.values()),
             "default_input": self._default_input_state(),
+            "audio_driver": self.driver_status(),
             "discovery": {
                 "enabled": self._discovery.enabled,
                 "running": self._discovery.running,

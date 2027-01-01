@@ -16,7 +16,7 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from typing import Any
 
 import qrcode
@@ -79,6 +79,7 @@ class VobeDashboard:
         _server = server_of(bootstrap_app)
         if _server is not None:
             _server.log_startup(f"dashboard __init__ dashboard={id(self)} app={id(bootstrap_app)} server={id(_server)}")
+        self._server = _server
         self.root = tk.Tk()
         self.root.title("VOBE 状态看板")
         self.root.configure(bg=COLORS["canvas"])
@@ -307,6 +308,8 @@ class VobeDashboard:
         self.audio_value, self.audio_sub = self._metric_card(metrics, 1, "音频上行状态")
         self.last_value, self.last_sub = self._metric_card(metrics, 2, "最近键鼠指令")
 
+        self._build_driver_card(right)
+
         config_card = Card(right, "快捷配置（config.json）")
         config_card.pack(fill="x")
         grid = tk.Frame(config_card.body, bg=COLORS["surface"])
@@ -344,6 +347,46 @@ class VobeDashboard:
                          font=(FONT_MONO, 11, "bold"))
         value.pack(anchor="e")
         return value
+
+    _DRIVER_STATES = {
+        "ready": (COLORS["green"], "● 已就绪"),
+        "partial": (COLORS["amber"], "● 部分匹配"),
+        "missing": (COLORS["red"], "● 未安装"),
+        "unsupported": (COLORS["text_disabled"], "● 平台不支持"),
+    }
+    _PLATFORM_TAGS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
+
+    def _build_driver_card(self, parent: tk.Frame) -> None:
+        """本地驱动卡片：只展示当前平台的声卡桥接组件状态。"""
+        card = Card(parent, "本地驱动 · 声卡桥接")
+        card.pack(fill="x", pady=(0, 16))
+        row = tk.Frame(card.body, bg=COLORS["base"], highlightbackground=COLORS["border"],
+                       highlightthickness=1)
+        row.pack(fill="x")
+        left = tk.Frame(row, bg=COLORS["base"])
+        left.pack(side="left", fill="x", expand=True, padx=12, pady=12)
+        self.driver_icon = tk.Label(left, text="🎧", bg=COLORS["base"], fg=COLORS["text_secondary"],
+                                    font=(FONT_SANS, 16))
+        self.driver_icon.pack(side="left", padx=(0, 12))
+        col = tk.Frame(left, bg=COLORS["base"])
+        col.pack(side="left", fill="x")
+        self.driver_name_label = tk.Label(col, text="—", bg=COLORS["base"], fg=COLORS["text"],
+                                          font=(FONT_SANS, 12, "bold"), anchor="w")
+        self.driver_name_label.pack(anchor="w")
+        self.driver_sub_label = tk.Label(col, text="", bg=COLORS["base"], fg=COLORS["text_secondary"],
+                                         font=(FONT_MONO, 9), anchor="w", wraplength=320)
+        self.driver_sub_label.pack(anchor="w", pady=(2, 0))
+        right_col = tk.Frame(row, bg=COLORS["base"])
+        right_col.pack(side="right", padx=(0, 12))
+        self.driver_badge = tk.Label(right_col, text="", bg=COLORS["base"],
+                                     font=(FONT_SANS, 11, "bold"))
+        self.driver_badge.pack(anchor="e")
+        self.driver_action = tk.Frame(right_col, bg=COLORS["base"])
+        self.driver_action.pack(anchor="e", pady=(8, 0))
+        self.driver_hint_label = tk.Label(card.body, text="", bg=COLORS["surface"],
+                                          fg=COLORS["text_secondary"], font=(FONT_SANS, 9),
+                                          anchor="w", wraplength=560, justify="left")
+        self.driver_hint_label.pack(anchor="w", pady=(10, 0))
 
     def _hotkey_row(self, parent: tk.Frame, row: int, col: int) -> tk.Label:
         """快捷配置区：语音输入法热键选项，点击卡片弹出编辑框热修改。"""
@@ -697,6 +740,8 @@ class VobeDashboard:
         else:
             self.device_label.configure(text="关闭", fg=COLORS["cyan"])
 
+        self.render_driver(self.status.get("audio_driver") or {})
+
     def _render_qrcode(self, url: str) -> None:
         try:
             qr = qrcode.QRCode(border=2)
@@ -727,6 +772,97 @@ class VobeDashboard:
 
     def open_url(self) -> None:
         webbrowser.open(self.url_label.cget("text"))
+
+    # ---- 本地驱动卡片 ----
+    def render_driver(self, driver: dict[str, Any]) -> None:
+        if not driver:
+            return
+        name = str(driver.get("name") or "—")
+        platform = str(driver.get("platform") or "")
+        tag = self._PLATFORM_TAGS.get(platform, platform)
+        self.driver_name_label.configure(text=f"{name} · {tag}")
+
+        matched = driver.get("matched") or []
+        endpoints = driver.get("endpoints") or []
+        self.driver_sub_label.configure(
+            text="端点：" + " · ".join(matched) if matched else "期望端点：" + " / ".join(endpoints)
+        )
+
+        state = str(driver.get("state") or "missing")
+        color, text = self._DRIVER_STATES.get(state, self._DRIVER_STATES["missing"])
+        self.driver_badge.configure(text=text, fg=color)
+
+        for widget in self.driver_action.winfo_children():
+            widget.destroy()
+
+        uninstall = driver.get("uninstall") or {}
+        guide_url = driver.get("guide_url")
+        guide_cmd = driver.get("guide_cmd")
+
+        if state == "ready" and uninstall.get("supported"):
+            if uninstall.get("kind") == "command":
+                tk.Button(
+                    self.driver_action, text=uninstall.get("label") or "复制卸载命令",
+                    bg=COLORS["hover"], fg=COLORS["cyan"], relief="flat", padx=10,
+                    command=lambda: self.copy_uninstall_cmd(driver),
+                ).pack(side="right")
+            else:
+                tk.Button(
+                    self.driver_action, text=uninstall.get("label") or "卸载",
+                    bg=COLORS["hover"], fg=COLORS["red"], relief="flat", padx=10,
+                    command=self.confirm_uninstall_driver,
+                ).pack(side="right")
+        elif state in ("missing", "partial"):
+            if guide_cmd:
+                tk.Button(
+                    self.driver_action, text="复制命令", bg=COLORS["hover"], fg=COLORS["cyan"],
+                    relief="flat", padx=10,
+                    command=lambda: self.copy_guide_cmd(driver),
+                ).pack(side="right", padx=(0, 8))
+            if guide_url:
+                tk.Button(
+                    self.driver_action, text="前往下载 ↗", bg=COLORS["hover"], fg=COLORS["cyan"],
+                    relief="flat", padx=10,
+                    command=lambda: self.open_guide_url(driver),
+                ).pack(side="right")
+
+        self.driver_hint_label.configure(text=str(driver.get("message") or ""))
+
+    def open_guide_url(self, driver: dict[str, Any]) -> None:
+        url = driver.get("guide_url")
+        if url:
+            webbrowser.open(url)
+
+    def copy_guide_cmd(self, driver: dict[str, Any]) -> None:
+        cmd = str(driver.get("guide_cmd") or "")
+        if cmd:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(cmd)
+            self.append_log("虚拟 sink 创建命令已复制到剪贴板")
+
+    def copy_uninstall_cmd(self, driver: dict[str, Any]) -> None:
+        cmd = str((driver.get("uninstall") or {}).get("command") or "")
+        if cmd:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(cmd)
+            self.append_log(f"卸载命令已复制: {cmd}")
+
+    def confirm_uninstall_driver(self) -> None:
+        desc = self.status.get("audio_driver") or {}
+        uninstall = desc.get("uninstall") or {}
+        label = uninstall.get("label") or "卸载驱动"
+        hint = uninstall.get("hint") or ""
+        if not messagebox.askyesno("卸载本地驱动", f"确定要{label}吗？\n{hint}", parent=self.root):
+            return
+        if self._server is None:
+            messagebox.showwarning("卸载不可用", "服务对象尚未就绪，无法执行卸载。", parent=self.root)
+            return
+        ok, message = self._server.uninstall_driver()
+        self.append_log(f"驱动卸载: {message}")
+        if ok:
+            messagebox.showinfo("卸载已执行", message, parent=self.root)
+        else:
+            messagebox.showwarning("卸载未完成", message, parent=self.root)
 
     def append_log(self, message: str) -> None:
         self.log_text.configure(state="normal")
