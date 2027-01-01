@@ -47,10 +47,6 @@ async def main() -> None:
             assert status["audio_uplink"]["active"] is False
             print("OK 状态接口:", status["platform"])
 
-        async with session.get(f"{base}/api/qrcode") as resp:
-            assert resp.status == 200 and resp.content_type == "image/png"
-            print("OK 二维码接口返回 PNG")
-
         async with session.ws_connect(f"{base}/ws") as ws:
             await ws.send_str(json.dumps({"type": "auth", "code": "wrong"}))
             msg = json.loads((await ws.receive()).data)

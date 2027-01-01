@@ -15,7 +15,6 @@ from typing import Any
 import ipaddress
 
 from aiohttp import web, WSMsgType
-import qrcode
 
 from . import auth, config
 from .core.audio_bridge import AudioRecorder, clear_recordings as clear_recording_files
@@ -938,18 +937,6 @@ class VobeServer:
             "module_file": getattr(sys.modules.get("src.dashboard"), "__file__", "missing"),
         })
 
-    async def qrcode_handler(self, request: web.Request) -> web.Response:
-        url = self._pair_url()
-        qr = qrcode.QRCode(border=2, box_size=8)
-        qr.add_data(url)
-        qr.make(fit=True)
-        img = qr.make_image(fill_color="#333333", back_color="white")
-        from io import BytesIO
-
-        buf = BytesIO()
-        img.save(buf, format="PNG")
-        return web.Response(body=buf.getvalue(), content_type="image/png")
-
     def _lan_ip(self) -> str:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -966,7 +953,6 @@ class VobeServer:
         app.router.add_get("/ws", self.ws_handler)
         app.router.add_get("/api/status", self.status_handler)
         app.router.add_get("/api/debug", self.debug_handler)
-        app.router.add_get("/api/qrcode", self.qrcode_handler)
         app.router.add_static("/static", path=config.STATIC_DIR, name="static")
         app.on_startup.append(self._on_startup)
         app.on_cleanup.append(self._on_cleanup)
