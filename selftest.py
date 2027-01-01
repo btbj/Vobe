@@ -20,6 +20,8 @@ async def main() -> None:
     cfg["audio"]["rt_output_enabled"] = False
     # 调试落盘默认关闭，自检显式开启以验证音频分片保存链路。
     cfg["audio"]["save_enabled"] = True
+    # 自检使用本地固定配对码反复运行，关闭“配对后轮换”避免改写仓库 config.json。
+    cfg["security"]["rotate_pair_code_after_pairing"] = False
     import logging
 
     logger = logging.getLogger("vobe-selftest")
@@ -42,6 +44,7 @@ async def main() -> None:
             assert "clients" in status and "default_input" in status and "discovery" in status
             assert "level" in status["audio"]
             assert "rt_output" in status["audio"]
+            assert status["audio_uplink"]["active"] is False
             print("OK 状态接口:", status["platform"])
 
         async with session.get(f"{base}/api/qrcode") as resp:

@@ -34,7 +34,15 @@
   let reconnectTimer = null;
   let reconnectDelay = 1000;
   let stopReconnect = false;
+  const urlPairCode = (() => {
+    try { return (new URLSearchParams(location.search).get('code') || '').trim(); }
+    catch (err) { return ''; }
+  })();
+  if (/^\d{6}$/.test(urlPairCode)) pairInput.value = urlPairCode;
   let status = { pair_code: '', title: 'VOBE', shortcuts: [], mouse: {} };
+  let audioState = { active: false, recording_id: 0, owner: false };
+  let currentRecordingId = 0;
+  let localAudioEndPending = false;
   let mediaRecorder = null;
   let recording = false;
   let buttonHeld = false;
@@ -180,9 +188,95 @@
   function applyImeToUI() {
     imeMode = imeInfo().mode;
     if (imeTag) imeTag.textContent = imeTagText();
-    if (isMicAvailable()) {
-      micLabel.textContent = recording ? activeLabel() : idleLabel();
+    updateMicButton();
+  }
+
+  function updateMicButton() {
+    if (!window.isSecureContext) {
+      micBtn.disabled = true;
+      if (!recording) micLabel.textContent = '请用系统浏览器打开 HTTPS 地址';
+      return;
     }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      micBtn.disabled = true;
+      if (!recording) micLabel.textContent = '当前浏览器不支持录音';
+      return;
+    }
+    if (!authed) {
+      micBtn.disabled = true;
+      if (!recording) micLabel.textContent = '连接后按住说话';
+      return;
+    }
+    if (audioState.active && !audioState.owner) {
+      micBtn.disabled = true;
+      micLabel.textContent = '另一设备语音占用中';
+      return;
+    }
+    micBtn.disabled = false;
+    if (!starting) micLabel.textContent = recording ? activeLabel() : idleLabel();
+  }
+
+  function forceStopLocalRecording() {
+    // 仅停止本地采集与 UI，不向服务端发送 audio_end（用于服务端状态已结束或已属于其他设备）
+    if (!recording && !starting && !micStream) return;
+    recording = false;
+    starting = false;
+    buttonHeld = false;
+    currentRecordingId = 0;
+    localAudioEndPending = false;
+    micBtn.classList.remove('recording');
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+      try { mediaRecorder.onstop = null; mediaRecorder.stop(); } catch (err) { /* ignore */ }
+    }
+    stopLevelMeter();
+    releaseStream(mediaRecorder?.stream || micStream);
+    micStream = null;
+    mediaRecorder = null;
+    updateAudioStats();
+  }
+
+  function applyAudioState(state) {
+    if (!state) return;
+    audioState = {
+      active: !!state.active,
+      recording_id: Number(state.recording_id || 0),
+      owner: !!state.owner,
+    };
+    if (audioState.active && !audioState.owner) {
+      if (recording || starting) {
+        forceStopLocalRecording();
+        audioInfo.textContent = '另一台设备正在语音输入';
+      }
+      updateMicButton();
+      return;
+    }
+    if (!audioState.active) {
+      localAudioEndPending = false;
+      // 仅在已确认录音编号时停止本地采集，避免快速重录时旧 audio_ended 误停新一轮
+      if (recording && currentRecordingId) {
+        forceStopLocalRecording();
+        audioInfo.textContent = '电脑端已结束本次语音采集';
+      }
+      updateMicButton();
+      return;
+    }
+    // 服务端确认当前连接持有进行中的录音
+    if (recording) {
+      if (audioState.recording_id && currentRecordingId && audioState.recording_id !== currentRecordingId) {
+        forceStopLocalRecording();
+        audioInfo.textContent = '录音会话已更新，请重新开始';
+        updateMicButton();
+        return;
+      }
+      if (!currentRecordingId && audioState.recording_id) currentRecordingId = audioState.recording_id;
+      updateMicButton();
+      return;
+    }
+    if (!starting && !localAudioEndPending) {
+      // 服务端认为本连接仍在录音但本地已停止：主动结束以对齐状态
+      send({ type: 'audio_end', recording_id: audioState.recording_id });
+    }
+    updateMicButton();
   }
 
   function applyStatusToUI(st) {
@@ -195,6 +289,21 @@
     else if (rt.error) drawerRtOutput.textContent = '不可用';
     else drawerRtOutput.textContent = rt.enabled === false ? '未启用' : '待机';
     drawerRtOutput.title = rt.error || rt.device || '';
+    // 用 /api/status 校准音频上行状态，防止推送消息丢失或刷新后界面残留“录音中”
+    const uplink = st.audio_uplink || null;
+    if (uplink) {
+      const uplinkActive = !!uplink.active;
+      const uplinkId = Number(uplink.recording_id || 0);
+      if (recording && !starting && currentRecordingId && !localAudioEndPending) {
+        if (!uplinkActive || (uplinkId && uplinkId !== currentRecordingId)) {
+          forceStopLocalRecording();
+          audioInfo.textContent = uplinkActive ? '录音会话已更新，请重新开始' : '电脑端已结束本次语音采集';
+        }
+      } else if (!uplinkActive && audioState.active && audioState.owner) {
+        audioState = { active: false, recording_id: 0, owner: false };
+      }
+      updateMicButton();
+    }
     applyConfigToUI();
     applyImeToUI();
   }
@@ -207,7 +316,7 @@
       status = await res.json();
       serverAddr.textContent = location.host;
       platformEl.textContent = status.platform_display || status.platform || 'unknown';
-      if (document.activeElement !== pairInput) pairInput.value = status.pair_code || '';
+      if (document.activeElement !== pairInput && status.pair_code) pairInput.value = status.pair_code;
       document.title = status.title || 'VOBE';
       renderShortcuts();
       detectMicPermission();
@@ -236,16 +345,43 @@
       let msg;
       try { msg = JSON.parse(event.data); } catch { return; }
       if (msg.type === 'auth_result') {
-        authed = msg.ok;
+        authed = !!msg.ok;
         if (authed) {
+          if (msg.pair_code) {
+            status.pair_code = msg.pair_code;
+            pairInput.value = msg.pair_code;
+            // 扫码 URL 中的配对码是一次性的：配对后从地址栏移除，避免刷新页面复用已失效的旧码
+            try {
+              const clean = new URL(location.href);
+              if (clean.searchParams.has('code')) {
+                clean.searchParams.delete('code');
+                history.replaceState(null, '', clean.pathname + clean.search + clean.hash);
+              }
+            } catch (err) { /* ignore */ }
+          }
+          currentRecordingId = 0;
+          localAudioEndPending = false;
           setStatus('green', '已连接');
-          micBtn.disabled = !isMicAvailable();
+          applyAudioState(msg.audio_state || { active: false, recording_id: 0, owner: false });
+          updateMicButton();
           sendConfigGet();
         } else {
           stopReconnect = true;
           setStatus('red', '鉴权失败');
+          updateMicButton();
+          audioInfo.textContent = '配对已失效，请重新扫描电脑端二维码';
           openDrawer();
         }
+      }
+      if (msg.type === 'audio_started') {
+        if (recording && msg.recording_id) currentRecordingId = Number(msg.recording_id);
+        updateMicButton();
+      }
+      if (msg.type === 'audio_ended') {
+        applyAudioState(msg.audio_state || { active: false, recording_id: 0, owner: false });
+      }
+      if (msg.type === 'audio_state') {
+        applyAudioState(msg);
       }
       if (msg.type === 'config') {
         status.mouse = msg.mouse || status.mouse;
@@ -255,17 +391,24 @@
         applyConfigToUI();
         applyImeToUI();
       }
-      if (msg.type === 'error') audioInfo.textContent = msg.message || '错误';
+      if (msg.type === 'error') {
+        audioInfo.textContent = msg.message || '错误';
+        if (msg.audio_state) applyAudioState(msg.audio_state);
+      }
     };
 
     socket.onclose = () => {
       if (ws !== socket) return;
       authed = false;
       buttonHeld = false;
-      micBtn.disabled = true;
+      currentRecordingId = 0;
+      localAudioEndPending = false;
       resetMoveQueue();
       resetWheelQueue();
       stopRecording();
+      audioState = { active: false, recording_id: 0, owner: false };
+      micBtn.disabled = true;
+      updateMicButton();
       if (!stopReconnect) {
         setStatus('red', '已断开，正在重连...');
         scheduleReconnect();
@@ -584,6 +727,11 @@
 
   async function startRecording() {
     if (recording || starting || !isMicAvailable()) return;
+    if (audioState.active && !audioState.owner) {
+      audioInfo.textContent = '另一台设备正在语音输入，请稍后再试';
+      updateMicButton();
+      return;
+    }
     starting = true;
     micLabel.textContent = '请求麦克风...';
     let stream = null;
@@ -620,6 +768,8 @@
     }
     framesReceived = 0;
     bytesReceived = 0;
+    currentRecordingId = 0;
+    localAudioEndPending = false;
     mediaRecorder.ondataavailable = (e) => {
       if (e.data && e.data.size && ws && ws.readyState === WebSocket.OPEN) {
         framesReceived += 1;
@@ -633,7 +783,7 @@
     recording = true;
     startLevelMeter(stream);
     micBtn.classList.add('recording');
-    micLabel.textContent = activeLabel();
+    updateMicButton();
     send({ type: 'ime_voice_start', label: imeTagText(), mode: imeMode });
     send({ type: 'audio_start' });
     setStatus('amber', '录音推流中');
@@ -641,19 +791,22 @@
 
   function stopRecording() {
     if (!recording) {
-      if (starting) micLabel.textContent = idleLabel();
+      if (starting) updateMicButton();
       return;
     }
     recording = false;
+    localAudioEndPending = true;
+    const rid = currentRecordingId;
+    currentRecordingId = 0;
     micBtn.classList.remove('recording');
-    micLabel.textContent = idleLabel();
     if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
     stopLevelMeter();
     releaseStream(mediaRecorder?.stream || micStream);
     micStream = null;
-    send({ type: 'audio_end' });
+    send({ type: 'audio_end', recording_id: rid });
     send({ type: 'ime_voice_end', label: imeTagText() });
     updateAudioStats();
+    updateMicButton();
     setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
   }
 
@@ -720,8 +873,13 @@
       try { oldSocket.close(); } catch (err) { /* ignore */ }
     }
     authed = false;
+    currentRecordingId = 0;
+    localAudioEndPending = false;
+    audioState = { active: false, recording_id: 0, owner: false };
     resetMoveQueue();
     resetWheelQueue();
+    micBtn.disabled = true;
+    updateMicButton();
     closeDrawerPanel();
     connect();
   });

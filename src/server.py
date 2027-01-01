@@ -45,8 +45,14 @@ class VobeServer:
         self.rt_output = RealtimeAudioOutput(cfg["audio"], logger)
         self._ime_held = False
         self._ime_active_hotkey = ""
+        self._ime_owner: int | None = None
+        self._audio_owner: int | None = None
+        self._audio_owner_peer = ""
+        self._audio_recording_id = 0
+        self._audio_started_at: float | None = None
         self._ws_count = 0
         self._clients: dict[int, dict[str, Any]] = {}
+        self._ws_conns: dict[int, web.WebSocketResponse] = {}
         self._default_input_enabled = bool(cfg.get("audio", {}).get("auto_switch_input", False))
         self._default_input_switched = False
         self._default_input_message = "未启用自动切换"
@@ -199,7 +205,10 @@ class VobeServer:
     async def _send(self, ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
         await ws.send_str(json.dumps(payload, ensure_ascii=False))
 
-    async def _handle_text(self, ws: web.WebSocketResponse, session: auth.AuthSession, text: str) -> None:
+    async def _handle_text(self, ws: web.WebSocketResponse, session: auth.AuthSession,
+                           text: str, client_key: int | None = None) -> None:
+        if client_key is None:
+            client_key = id(ws)
         try:
             msg = json.loads(text)
         except json.JSONDecodeError:
@@ -209,27 +218,151 @@ class VobeServer:
         mtype = msg.get("type")
 
         if mtype == "auth":
+            was_authenticated = session.authenticated
             ok = session.authenticate(msg.get("code", ""), str(self.cfg.get("pair_code", "")))
-            await self._send(ws, {"type": "auth_result", "ok": ok, "token": session.token if ok else ""})
-            self.logger.info("配对%s", "成功" if ok else "失败")
-            if ok:
-                self._maybe_switch_default_input()
+            if not ok:
+                await self._send(ws, {"type": "auth_result", "ok": False, "token": ""})
+                self.logger.info("配对失败")
+                return
+            new_code = str(self.cfg.get("pair_code", ""))
+            if not was_authenticated:
+                rotate_enabled = bool(
+                    self.cfg.get("security", {}).get("rotate_pair_code_after_pairing", True)
+                )
+                if rotate_enabled:
+                    try:
+                        new_code = self._rotate_pair_code_after_pairing()
+                    except Exception as exc:
+                        self.logger.warning("配对后自动更换配对码失败: %s", exc)
+                        new_code = str(self.cfg.get("pair_code", ""))
+                replaced = await self._evict_other_sessions(client_key, reason="replaced")
+                self.logger.info("配对成功，配对码已更换为 %s（旧码立即失效）", new_code)
+            else:
+                replaced = False
+            self._maybe_switch_default_input()
+            await self._send(ws, {
+                "type": "auth_result",
+                "ok": True,
+                "token": session.token,
+                "pair_code": new_code,
+                "audio_state": self._audio_uplink_state(viewer_key=client_key),
+            })
+            if replaced:
+                await self._broadcast_audio_state("replaced")
             return
 
         session.require_auth()
 
         if mtype == "audio_start":
+            # 仅允许单台设备持有录音；另一连接占用中时拒绝，绝不停止当前录音。
+            if self._audio_owner not in (None, client_key):
+                await self._send(ws, {
+                    "type": "error",
+                    "code": "audio_busy",
+                    "message": "另一设备正在进行语音输入",
+                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
+                })
+                return
+            if self._ime_owner not in (None, client_key):
+                await self._send(ws, {
+                    "type": "error",
+                    "code": "audio_busy",
+                    "message": "另一设备正在使用语音热键",
+                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
+                })
+                return
+            # 同一连接重复 audio_start：先结束上一轮再分配新的录音编号
+            if self._audio_owner == client_key:
+                self._stop_audio_resources()
+                self._release_ime_for(client_key)
+            self._audio_owner = client_key
+            self._audio_owner_peer = str(self._clients.get(client_key, {}).get("peer", ""))
+            self._audio_recording_id += 1
+            self._audio_started_at = time.time()
             self.audio.start()
             self.rt_output.start()
-            self.logger.info("音频开始")
+            self.logger.info(
+                "音频开始: recording_id=%s owner=%s",
+                self._audio_recording_id, self._audio_owner_peer or client_key,
+            )
+            await self._send(ws, {
+                "type": "audio_started",
+                "recording_id": self._audio_recording_id,
+                "active": True,
+            })
+            await self._broadcast_audio_state("started")
         elif mtype == "audio_end":
-            self.audio.stop()
-            self.rt_output.stop()
-            self.logger.info("音频结束")
+            if self._audio_owner is None:
+                await self._send(ws, {
+                    "type": "audio_ended",
+                    "recording_id": 0,
+                    "active": False,
+                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
+                })
+                return
+            if self._audio_owner != client_key:
+                await self._send(ws, {
+                    "type": "error",
+                    "code": "audio_not_owner",
+                    "message": "非当前录音持有者，已忽略结束请求",
+                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
+                })
+                return
+            requested_id = msg.get("recording_id")
+            if requested_id not in (None, "", 0, "0"):
+                try:
+                    requested_id_int = int(requested_id)
+                except (TypeError, ValueError):
+                    requested_id_int = -1
+                if requested_id_int != self._audio_recording_id:
+                    await self._send(ws, {
+                        "type": "error",
+                        "code": "audio_stale",
+                        "message": "录音编号不匹配，已忽略过期结束请求",
+                        "audio_state": self._audio_uplink_state(viewer_key=client_key),
+                    })
+                    return
+            ended_id = self._audio_recording_id
+            self._audio_owner = None
+            self._audio_owner_peer = ""
+            self._audio_started_at = None
+            self._stop_audio_resources()
+            self._release_ime_for(client_key)
+            self.logger.info("音频结束: recording_id=%s", ended_id)
+            await self._send(ws, {
+                "type": "audio_ended",
+                "recording_id": ended_id,
+                "active": False,
+                "audio_state": self._audio_uplink_state(viewer_key=client_key),
+            })
+            await self._broadcast_audio_state("ended")
         elif mtype == "ime_voice_start":
+            if self._audio_owner not in (None, client_key) or self._ime_owner not in (None, client_key):
+                await self._send(ws, {
+                    "type": "error",
+                    "code": "voice_busy",
+                    "message": "另一设备正在语音输入",
+                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
+                })
+                return
+            self._ime_owner = client_key
             self._ime_trigger_start(str(msg.get("label") or "").strip())
         elif mtype == "ime_voice_end":
-            self._ime_trigger_end()
+            if (
+                self._ime_owner is not None
+                and self._ime_owner != client_key
+            ) or (
+                self._ime_owner is None
+                and self._audio_owner not in (None, client_key)
+            ):
+                await self._send(ws, {
+                    "type": "error",
+                    "code": "voice_not_owner",
+                    "message": "非当前语音持有者，已忽略热键释放",
+                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
+                })
+                return
+            self._release_ime_for(client_key)
         elif mtype == "key":
             self.backend.press_combo(msg.get("code", ""))
             self._record_instruction(msg.get("label") or msg.get("code", ""))
@@ -250,7 +383,8 @@ class VobeServer:
             self._record_instruction("滚轮滚动")
             self.logger.info("滚轮 %s", msg.get("delta", 120))
         elif mtype == "debug":
-            self._record_debug(msg)
+            if self._audio_owner == client_key:
+                self._record_debug(msg)
         elif mtype == "config_get":
             await self._send(ws, self._config_payload())
         elif mtype == "config_set":
@@ -313,6 +447,121 @@ class VobeServer:
         except (TypeError, ValueError):
             pass
         self.logger.debug("前端诊断: bytes=%s peak=%s", msg.get("bytes"), msg.get("peak"))
+
+    # ---- 配对码轮换与语音会话归属 ----
+    def _rotate_pair_code_after_pairing(self) -> str:
+        """成功配对后为下一次配对生成新的 6 位码并持久化。"""
+        return self.rotate_pair_code()
+
+    def _pair_url(self) -> str:
+        """带当前配对码的扫码地址：一次扫码即消费，配对后旧码自动失效。"""
+        code = str(self.cfg.get("pair_code", "") or "")
+        base = self._base_url()
+        if code:
+            return f"{base}?code={code}"
+        return base
+
+    @staticmethod
+    def _is_local_request(request: web.Request) -> bool:
+        remote = str(request.remote or "")
+        return remote in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _audio_uplink_state(self, viewer_key: int | None = None) -> dict[str, Any]:
+        active = self._audio_owner is not None
+        owner_ws = self._ws_conns.get(self._audio_owner) if self._audio_owner is not None else None
+        owner_connected = bool(
+            active and owner_ws is not None and not getattr(owner_ws, "closed", True)
+        )
+        state: dict[str, Any] = {
+            "active": bool(active),
+            "recording_id": int(self._audio_recording_id) if active else 0,
+            "started_at": self._audio_started_at if active else None,
+            "owner_connected": owner_connected,
+        }
+        if viewer_key is not None:
+            state["owner"] = bool(active and self._audio_owner == viewer_key)
+        return state
+
+    async def _broadcast_audio_state(self, event: str = "changed") -> None:
+        """向所有连接广播当前音频上行/录音归属状态，保证手机与看板同步。"""
+        conns = list(self._ws_conns.items())
+        for key, target in conns:
+            if getattr(target, "closed", True):
+                continue
+            payload = {
+                "type": "audio_state",
+                "event": event,
+                **self._audio_uplink_state(viewer_key=key),
+            }
+            try:
+                await target.send_str(json.dumps(payload, ensure_ascii=False))
+            except Exception:
+                pass
+
+    def _stop_audio_resources(self) -> None:
+        try:
+            self.audio.stop()
+        except Exception:
+            self.logger.exception("停止录音器失败")
+        try:
+            self.rt_output.stop()
+        except Exception:
+            self.logger.exception("停止实时音频输出失败")
+
+    def _release_ime_for(self, client_key: int) -> bool:
+        """只释放属于指定连接的语音热键，避免误释放其他会话。"""
+        if self._ime_owner is not None and self._ime_owner != client_key:
+            return False
+        changed = self._ime_owner == client_key or self._ime_held
+        self._ime_release_safely()
+        self._ime_owner = None
+        return changed
+
+    def _cleanup_connection_state(self, client_key: int, reason: str) -> bool:
+        """连接断开/被替换时只清理该连接持有的录音与热键。"""
+        changed = False
+        if self._audio_owner == client_key:
+            ended_id = self._audio_recording_id
+            self._audio_owner = None
+            self._audio_owner_peer = ""
+            self._audio_started_at = None
+            self._stop_audio_resources()
+            self._release_ime_for(client_key)
+            self.logger.info(
+                "音频持有连接断开(%s)，录音已停止并释放资源: recording_id=%s",
+                reason, ended_id,
+            )
+            changed = True
+        elif self._ime_owner == client_key:
+            self._release_ime_for(client_key)
+            changed = True
+        return changed
+
+    async def _evict_other_sessions(self, keep_key: int, reason: str = "replaced") -> bool:
+        """新配对会话接管时，清理并关闭旧的已鉴权连接，确保同一时间只有一位使用者。"""
+        changed = False
+        for key in list(self._ws_conns.keys()):
+            if key == keep_key:
+                continue
+            if not self._clients.get(key, {}).get("authed", False):
+                # 未鉴权连接只关闭，不触碰全局音频/热键状态
+                target = self._ws_conns.get(key)
+                if target is not None and not target.closed:
+                    try:
+                        await asyncio.wait_for(target.close(code=4001, message=b"replaced"), timeout=0.5)
+                    except Exception:
+                        pass
+                continue
+            if self._cleanup_connection_state(key, reason):
+                changed = True
+            target = self._ws_conns.get(key)
+            if target is not None and not target.closed:
+                try:
+                    await asyncio.wait_for(target.close(code=4001, message=b"replaced"), timeout=0.5)
+                except Exception:
+                    pass
+            self.logger.info("新配对会话接管，旧连接已关闭: id=%s", key)
+        return changed
 
     # ---- 默认麦克风自动切换（二期，可配置） ----
     def _default_input_state(self) -> dict[str, Any]:
@@ -407,7 +656,6 @@ class VobeServer:
             "ips": [self._lan_ip()],
             "port": int(self.cfg.get("port", 8080)),
             "https": self._cert_pair is not None,
-            "pair_code": str(self.cfg.get("pair_code", "")),
         }
 
     def _record_instruction(self, label: str) -> None:
@@ -465,7 +713,8 @@ class VobeServer:
             self._ime_held = False
 
     async def ws_handler(self, request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse()
+        # 心跳用于及时发现手机弱网/异常断连，避免录音与按住热键长期悬挂。
+        ws = web.WebSocketResponse(heartbeat=10.0)
         await ws.prepare(request)
         session = auth.AuthSession(self.cfg["pair_code"])
         self._ws_count += 1
@@ -473,16 +722,19 @@ class VobeServer:
         peer = request.remote
         client_key = id(ws)
         self._clients[client_key] = {"peer": peer, "since": time.strftime("%H:%M:%S"), "authed": False}
+        self._ws_conns[client_key] = ws
         self.logger.info("设备连接: %s，当前连接数 %d", peer, self._ws_count)
         try:
             async for msg in ws:
                 try:
                     if msg.type == WSMsgType.BINARY:
                         session.require_auth()
-                        self.audio.feed(msg.data)
-                        self.rt_output.feed(msg.data)
+                        # 只接收当前录音持有者的音频分片；其他连接/旧连接的尾包直接丢弃。
+                        if self._audio_owner == client_key:
+                            self.audio.feed(msg.data)
+                            self.rt_output.feed(msg.data)
                     elif msg.type == WSMsgType.TEXT:
-                        await self._handle_text(ws, session, msg.data)
+                        await self._handle_text(ws, session, msg.data, client_key)
                         if session.authenticated:
                             self._clients[client_key]["authed"] = True
                     elif msg.type == WSMsgType.ERROR:
@@ -493,15 +745,16 @@ class VobeServer:
                     self.logger.exception("消息处理异常: %s", exc)
                     await self._send(ws, {"type": "error", "message": "内部错误"})
         finally:
-            self._ime_release_safely()
-            self.audio.stop()
-            self.rt_output.stop()
+            self._ws_conns.pop(client_key, None)
             self._clients.pop(client_key, None)
             self._ws_count -= 1
+            changed = self._cleanup_connection_state(client_key, "disconnected")
             if self._ws_count == 0:
                 self._connect_started_at = None
                 self._restore_default_input()
             self.logger.info("设备断开: %s，当前连接数 %d", peer, self._ws_count)
+            if changed:
+                await self._broadcast_audio_state("owner_disconnected")
         return ws
 
     async def status_handler(self, request: web.Request) -> web.Response:
@@ -519,7 +772,6 @@ class VobeServer:
             },
             "host": self.cfg["host"],
             "port": self.cfg["port"],
-            "pair_code": self.cfg["pair_code"],
             "title": self.cfg["web"].get("title", "VOBE"),
             "audio": {
                 **self.cfg["audio"],
@@ -530,6 +782,7 @@ class VobeServer:
                     "at": self._audio_peak_at,
                 },
             },
+            "audio_uplink": self._audio_uplink_state(),
             "mouse": self.cfg["mouse"],
             "shortcuts": self.cfg["web"].get("shortcuts", []),
             "ime": self.cfg["ime"],
@@ -556,6 +809,10 @@ class VobeServer:
             "startup_error": self._startup_error,
             "entry_marks": self._entry_marks,
         }
+        # 配对码只对看板本机（localhost）返回；远程页面必须通过扫码 URL 携带的一次性配对码鉴权，
+        # 成功配对后服务端立即轮换，旧码/旧二维码失效。
+        if self._is_local_request(request):
+            payload["pair_code"] = str(self.cfg.get("pair_code", ""))
         return web.json_response(payload)
 
     async def debug_handler(self, request: web.Request) -> web.Response:
@@ -575,7 +832,7 @@ class VobeServer:
         })
 
     async def qrcode_handler(self, request: web.Request) -> web.Response:
-        url = self._base_url()
+        url = self._pair_url()
         qr = qrcode.QRCode(border=2, box_size=8)
         qr.add_data(url)
         qr.make(fit=True)
@@ -613,6 +870,8 @@ class VobeServer:
 
     async def _on_cleanup(self, app: web.Application) -> None:
         self._discovery.stop()
+        self._ime_release_safely()
+        self._stop_audio_resources()
         self._restore_default_input()
 
     async def index_handler(self, request: web.Request) -> web.Response:

@@ -71,6 +71,7 @@ DEFAULT_CONFIG = {
         "https_enabled": True,
         "cert_host": "vobe.local",
         "allowed_origins": [],
+        "rotate_pair_code_after_pairing": True,
     },
     "audio": {
         "format": "webm_opus",

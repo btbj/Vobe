@@ -1118,7 +1118,8 @@ class VobeDashboard:
             text=str(self.status.get("platform_display") or self.status.get("platform", "unknown"))
         )
         self.nic_label.configure(text=f"当前网卡：{ip}")
-        self._render_qrcode(url)
+        qr_url = f"{url}?code={pair_code}" if pair_code and pair_code != "------" else url
+        self._render_qrcode(qr_url)
 
         connected = int(self.status.get("connected", 0)) > 0
         if connected:
@@ -1132,7 +1133,9 @@ class VobeDashboard:
 
         stats = self.status.get("audio", {}).get("stats", {})
         frames = int(stats.get("frames", 0))
-        if frames > 0:
+        uplink = self.status.get("audio_uplink", {}) or {}
+        audio_active = bool(uplink.get("active", stats.get("active", False)))
+        if audio_active:
             self.audio_value.configure(text="采集中", fg=COLORS["amber"])
             self.audio_dot.configure(image=self._dot_photo(COLORS["amber"], 9))
         else:
@@ -1383,6 +1386,8 @@ class VobeDashboard:
         platform = str(st.get("platform") or "").lower()
         audio = st.get("audio", {}) or {}
         stats = audio.get("stats", {}) or {}
+        uplink = st.get("audio_uplink", {}) or {}
+        audio_active = bool(uplink.get("active", stats.get("active", False)))
         level = audio.get("level", {}) or {}
         rt = audio.get("rt_output", {}) or {}
         default_input = st.get("default_input", {}) or {}
@@ -1473,7 +1478,7 @@ class VobeDashboard:
             "看板二维码、下方地址与实际服务协议一致；黄/红态为 http/https 错配，手机浏览器报 -107 时刷新重扫。",
             ["windows", "macos", "linux"], "compass")
 
-        if frames == 0:
+        if not audio_active:
             au_state, au_value = "off", "待机"
         elif peak > 0:
             au_state, au_value = "ok", f"采集中 · {frames} 分片"
