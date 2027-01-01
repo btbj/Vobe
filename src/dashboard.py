@@ -114,6 +114,9 @@ class VobeDashboard:
         self._apply_window_icon()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.update_idletasks()
+        # 启动时若上次保持展开，则把窗口向下增高容纳日志抽屉，上部面板保持折叠态尺寸。
+        if not self._log_collapsed:
+            self._show_log_body()
 
     def _apply_window_icon(self) -> None:
         """设置窗口/任务栏图标：Windows 用 .ico，macOS/Linux 用 PNG iconphoto。"""
@@ -248,6 +251,7 @@ class VobeDashboard:
         body.columnconfigure(0, weight=0, minsize=280)
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
+        self._body = body
 
         self._build_left_card(body)
         self._build_right_panel(body)
@@ -672,11 +676,6 @@ class VobeDashboard:
         self._sum_error = self._sum_item(summary, "0 异常", COLORS["red"])
         self._sum_warn = self._sum_item(summary, "0 告警", COLORS["amber"])
         self._sum_ok = self._sum_item(summary, "0 正常", COLORS["green"])
-        self._toggle_btn = self._icon_button(
-            header, "展开" if self._log_collapsed else "折叠",
-            "chevron-down" if self._log_collapsed else "chevron-up",
-            self._toggle_log_drawer, fg=COLORS["cyan"], bg=COLORS["hover"], size=12)
-        self._toggle_btn.pack(side="right", padx=(16, 0))
 
         for widget in (header, self._arrow_label, self._log_icon, self._log_title, self._log_sub):
             widget.configure(cursor="hand2")
@@ -701,9 +700,54 @@ class VobeDashboard:
         self._strip_grid = tk.Frame(strip, bg=COLORS["log"])
         self._strip_grid.pack(fill="x", pady=(8, 8))
 
+        # 日志主体初始不加入布局；展开时由 _show_log_body 向下撑高窗口，避免挤压上部面板。
+
+    def _resize_window_height(self, new_height: int) -> None:
+        """调整窗口高度（保持宽度与位置，底部超出屏幕时向上平移），用于日志抽屉向下展开/收起。"""
+        try:
+            if self.root.state() != "normal":
+                return
+        except Exception:
+            pass
+        try:
+            min_h = int(self.root.minsize()[1])
+            new_height = max(int(new_height), min_h)
+            w = self.root.winfo_width()
+            x = self.root.winfo_x()
+            y = self.root.winfo_y()
+            screen_h = self.root.winfo_screenheight()
+            bottom_margin = 48  # 给任务栏留出空间
+            if y + new_height > screen_h - bottom_margin:
+                y = max(0, screen_h - bottom_margin - new_height)
+            self.root.geometry(f"{w}x{new_height}+{x}+{y}")
+        except Exception as exc:
+            self.append_log(f"调整窗口高度失败: {exc}")
+
+    def _show_log_body(self) -> None:
+        """向下展开日志抽屉：窗口向下增高，上部面板高度保持不变。"""
+        if self._log_body.winfo_manager():
+            return
+        before_body_h = self._body.winfo_height()
         self._log_body.pack(fill="x", expand=False)
-        if self._log_collapsed:
-            self._log_body.pack_forget()
+        self.root.update_idletasks()
+        after_body_h = self._body.winfo_height()
+        # 抽屉占走的高度就是上部面板被挤压的量；把窗口增高同样数值即可还原。
+        delta = before_body_h - after_body_h
+        if delta <= 0:
+            delta = self._log_body.winfo_reqheight()
+        self._resize_window_height(self.root.winfo_height() + delta)
+        self.root.update_idletasks()
+
+    def _hide_log_body(self) -> None:
+        """收起日志抽屉：窗口向下收缩同等高度，上部面板尺寸保持不变。"""
+        if not self._log_body.winfo_manager():
+            return
+        self.root.update_idletasks()
+        delta = self._log_body.winfo_height() or self._log_body.winfo_reqheight()
+        self._log_body.pack_forget()
+        self.root.update_idletasks()
+        self._resize_window_height(self.root.winfo_height() - delta)
+        self.root.update_idletasks()
 
     def _sum_item(self, parent: tk.Frame, text: str, color: str) -> tk.Label:
         """抽屉头部的统计项：圆点位图 + 计数文本。"""
@@ -716,12 +760,12 @@ class VobeDashboard:
         return lbl
 
     def _toggle_log_drawer(self) -> None:
-        """折叠 / 展开日志抽屉，偏好写入 config.json。"""
+        """折叠 / 展开日志抽屉（向下伸缩窗口，上部面板不变），偏好写入 config.json。"""
         self._log_collapsed = not self._log_collapsed
         if self._log_collapsed:
-            self._log_body.pack_forget()
+            self._hide_log_body()
         else:
-            self._log_body.pack(fill="both", expand=True)
+            self._show_log_body()
         arrow_photo = self._render_icon_photo(
             "chevron-right" if self._log_collapsed else "chevron-down",
             16, COLORS["text_secondary"])
@@ -729,11 +773,6 @@ class VobeDashboard:
         self._arrow_label.image = arrow_photo  # type: ignore[attr-defined]
         self._log_sub.configure(
             text="已折叠 · 点击标题栏展开" if self._log_collapsed else "已过滤高频 mouse_move 坐标")
-        toggle_photo = self._render_icon_photo(
-            "chevron-down" if self._log_collapsed else "chevron-up", 12, COLORS["cyan"])
-        self._toggle_btn.configure(text="展开" if self._log_collapsed else "折叠",
-                                   image=toggle_photo)
-        self._toggle_btn.image = toggle_photo  # type: ignore[attr-defined]
         try:
             self.cfg.setdefault("dashboard", {})["log_collapsed"] = self._log_collapsed
             config.save_config(self.cfg)
