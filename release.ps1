@@ -11,8 +11,7 @@
     5. 推送到 GitHub（github）与码云（origin）两个远程
     6. GitHub Actions 的 release.yml 自动构建 Windows / Linux / macOS(arm64+x64)
        并发布 GitHub Release（码云镜像为可选步骤）
-    7. 默认在「新的 PowerShell 窗口」打开实时发版进度面板（release-panel.ps1），
-       可实时查看 9 个 job 的阶段、耗时、当前步骤与最终产物；关闭窗口不影响云端构建
+    7. 可选 -Watch：轮询 GitHub Release 直到发布完成（最多 20 分钟）
 
   注意：版本提交信息不能带 [skip ci]。GitHub 会读取 push 携带提交信息里的
   skip 指令来跳过所有 push 触发的工作流（包括 tag 推送），会导致 release.yml
@@ -28,10 +27,7 @@
   只做检查并打印将要执行的步骤，不修改文件、不提交、不推送。
 
 .PARAMETER Watch
-  不新开窗口，而是在当前终端前台运行实时发版进度面板，直到发布完成或超时。
-
-.PARAMETER NoPanel
-  只推送并打印 Actions/Release 链接，不打开实时进度面板。
+  推送后轮询 GitHub Release，直到三端产物出现或超时（20 分钟）。
 
 .PARAMETER Status
   只查询最近一次 GitHub Release 与最近一次 release 流水线运行结果。
@@ -51,7 +47,6 @@ param(
     [switch]$Prerelease,
     [switch]$DryRun,
     [switch]$Watch,
-    [switch]$NoPanel,
     [switch]$Status
 )
 
@@ -261,39 +256,27 @@ Write-Ok "GitHub 已收到 $tag，release.yml 已触发"
 $releaseUrl = "https://github.com/$RepoGithub/releases/tag/$tag"
 $actionsUrl = "https://github.com/$RepoGithub/actions/workflows/release.yml"
 
-$tagSha = (& $git rev-parse "$tag^{commit}").Trim()
-$panelScript = Join-Path $Repo "release-panel.ps1"
-
-# ---------------- 6. 实时发版进度面板 ----------------
+# ---------------- 6. 可选：等待发布完成 ----------------
 if ($Watch) {
-    if (Test-Path -LiteralPath $panelScript) {
-        Write-Step "在当前终端打开实时发版进度面板（Ctrl+C 退出，云端构建不受影响）"
-        & $panelScript -Tag $tag -Sha $tagSha -Repo $RepoGithub
-    } else {
-        Write-Warn "未找到 release-panel.ps1，跳过实时面板；请到 $actionsUrl 查看进度"
-    }
-} elseif (-not $NoPanel) {
-    if (Test-Path -LiteralPath $panelScript) {
-        $shell = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
-        if (-not $shell) { $shell = "powershell.exe" }
-        $panelArgs = @(
-            "-NoProfile", "-ExecutionPolicy", "Bypass",
-            "-File", "`"$panelScript`"",
-            "-Tag", $tag, "-Sha", $tagSha, "-Repo", $RepoGithub, "-PauseOnExit"
-        )
+    Write-Step "等待 GitHub Actions 三端构建与 Release 发布（最多 20 分钟）"
+    $deadline = (Get-Date).AddMinutes(20)
+    $published = $false
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 20
         try {
-            Start-Process -FilePath $shell -ArgumentList $panelArgs -WorkingDirectory $Repo | Out-Null
-            Write-Ok "已在新 PowerShell 窗口打开「三端发版实时进度面板」（关闭窗口不影响云端构建）"
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoGithub/releases/tags/$tag" `
+                -Headers (Get-GitHubHeaders) -TimeoutSec 20
+            $names = @($rel.assets | ForEach-Object { $_.name })
+            Write-Host ("    Release 已发布：{0}，产物 {1} 个" -f $rel.tag_name, $names.Count)
+            if ($names -contains "VOBE-windows-x64.zip") { $published = $true; break }
         } catch {
-            Write-Warn "打开实时进度面板失败：$($_.Exception.Message)"
+            Write-Host "    构建/发布进行中…（$(Get-Date -Format 'HH:mm:ss')）"
         }
-    } else {
-        Write-Warn "未找到 release-panel.ps1，跳过实时面板"
     }
+    if ($published) { Write-Ok "三端发布完成：$releaseUrl" } else { Write-Warn "等待超时，请到 Actions 页面查看：$actionsUrl" }
 }
 
 Write-Host ""
 Write-Host "三端发版已提交：$tag" -ForegroundColor Green
 Write-Host "  流水线进度：$actionsUrl"
 Write-Host "  发布下载页：$releaseUrl"
-if ($NoPanel) { Write-Host "  手动看板：pwsh -NoProfile -File .\release-panel.ps1 -Tag $tag -Sha $tagSha" }

@@ -421,14 +421,12 @@ python -m unittest tests.test_platform tests.test_driver_check -v
   .\release.ps1 -Version 1.5.0     # 指定版本
   .\release.ps1 -Prerelease        # 预发版
   .\release.ps1 -DryRun            # 只检查，不改文件不推送
-  .\release.ps1 -Watch             # 不新开窗口，当前终端前台实时显示发版进度
-  .\release.ps1 -NoPanel           # 只发版，不自动打开进度面板
-  .\release.ps1 -Status            # 查询最近发布状态
-  .\release-panel.ps1 -Tag v1.4.1  # 独立查看某版本实时进度（-Once 只看一次快照）
+  .\release.ps1 -Watch             # 推送后轮询 GitHub Release，直到三端产物出现（最多 20 分钟）
+  .\release.ps1 -Status            # 查询最近发布状态（未设 token 时自动读取本机 git 已保存的 GitHub 凭据）
   ```
 
-- **实时发版进度面板** `release-panel.ps1`：`release.ps1` 推送 tag 后默认新开一个 PowerShell 窗口运行，每 4 秒轮询 GitHub Actions API，显示 9 个阶段的状态、耗时、当前步骤、总体进度条与失败诊断；完成后输出 GitHub Release 产物清单（文件与大小）及下载链接。窗口关闭不影响云端构建；凭据优先取 `GITHUB_TOKEN`/`GH_TOKEN`，否则自动回退本机 git 已保存的 GitHub 凭据。
 - 注意：版本提交信息**不能带 `[skip ci]`**，否则 GitHub 会连带跳过 tag 推送导致发布流水线不启动；`build.yml` 已用 `paths-ignore: ['src/version.py']` 忽略纯版本提交。
+- 发版后用 `-Watch` 等待完成，或打开 Actions 页面查看进度：`https://github.com/btbj/Vobe/actions/workflows/release.yml`。
 
 - **发布流水线** `.github/workflows/release.yml`：`prepare`（解析版本）→ `test`（全量单测 + 无头 selftest 门禁）→ `build`（Windows x64 / Linux x64 / macOS arm64 / macOS x64 四目标，产物附 `build-info.json`）→ `release`（生成 `SHA256SUMS.txt`，发布 GitHub Release，回写版本号到 main）→ `mirror`（可选：配置 `GITEE_TOKEN` 后同步码云 Release）→ `summary`。
 - **日常 CI** `.github/workflows/build.yml`：push main / PR 时跑语法检查、全量单测与 xvfb 无头自检。
