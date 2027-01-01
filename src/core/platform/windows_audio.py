@@ -179,6 +179,15 @@ class DefaultAudioInput:
         except Exception:
             return []
 
+    def current_default_device(self) -> str:
+        """返回系统当前默认录音端友好名；失败时返回空串。"""
+        try:
+            ole32.CoInitializeEx(None, 0x2)
+            _, name = self._default(self._enumerator())
+            return name
+        except Exception:
+            return ""
+
     def switch_to_virtual(self) -> tuple[bool, str]:
         """记录当前默认麦克风并切到虚拟声卡录音端。返回 (是否成功, 状态文案)。"""
         if self._switched:

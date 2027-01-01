@@ -243,3 +243,6 @@ class WindowsBackend(PlatformBackend):
 
     def list_input_devices(self) -> list[str]:
         return self._audio_input("").list_capture_devices()
+
+    def current_default_input(self) -> str:
+        return self._audio_input("").current_default_device()

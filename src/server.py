@@ -59,6 +59,8 @@ class VobeServer:
         self._default_input_enabled = bool(cfg.get("audio", {}).get("auto_switch_input", False))
         self._default_input_switched = False
         self._default_input_message = "未启用自动切换"
+        self._routing_cache: dict[str, Any] | None = None
+        self._routing_at = 0.0
         self._audio_peak = 0.0
         self._audio_peak_at = 0.0
         self._last_instruction = "—"
@@ -284,6 +286,7 @@ class VobeServer:
             self._audio_started_at = time.time()
             self.audio.start()
             self.rt_output.start()
+            self._invalidate_audio_routing()
             self.logger.info(
                 "音频开始: recording_id=%s owner=%s",
                 self._audio_recording_id, self._audio_owner_peer or client_key,
@@ -333,6 +336,7 @@ class VobeServer:
             except Exception:
                 self.logger.exception("停止录音器失败")
             finish_ok = await self._await_audio_output_finish()
+            self._invalidate_audio_routing()
             cleared = False
             if self._audio_owner == client_key:
                 self._audio_owner = None
@@ -530,6 +534,7 @@ class VobeServer:
             self.rt_output.stop()
         except Exception:
             self.logger.exception("停止实时音频输出失败")
+        self._invalidate_audio_routing()
 
     async def _await_audio_output_finish(
         self, timeout: float = AUDIO_DRAIN_TIMEOUT
@@ -577,6 +582,7 @@ class VobeServer:
                 self.logger.exception("停止录音器失败")
             if drain:
                 finish_ok = await self._await_audio_output_finish()
+                self._invalidate_audio_routing()
                 self.logger.info(
                     "音频持有连接断开(%s)，等待输出收尾(%s): recording_id=%s",
                     reason, "完成" if finish_ok else "超时强制停止", ended_id,
@@ -628,6 +634,47 @@ class VobeServer:
         return changed
 
     # ---- 默认麦克风自动切换（二期，可配置） ----
+    def _invalidate_audio_routing(self) -> None:
+        self._routing_cache = None
+        self._routing_at = 0.0
+
+    def _audio_routing_state(self) -> dict[str, Any]:
+        """汇总“声音送到哪里 / 输入法从哪个麦克风采音”，供看板直接展示。
+
+        output_device 为实时输出实际解析到的设备名（启动后才有值），未启动时
+        看板回退 output_keyword；current_input 为系统当前默认录音端名称，
+        即输入法实际取音的麦克风。结果带 3 秒缓存，避免频繁调用平台音频 CLI。
+        """
+        now = time.time()
+        cached = getattr(self, "_routing_cache", None)
+        if cached is not None and now - float(getattr(self, "_routing_at", 0.0) or 0.0) < 3.0:
+            return cached
+        audio_cfg = self.cfg.get("audio", {}) or {}
+        out_kw = str(audio_cfg.get("output_device_keyword") or "")
+        in_kw = str(audio_cfg.get("input_device_keyword") or "")
+        rt = self.rt_output.status() if hasattr(self.rt_output, "status") else {}
+        current_input = ""
+        try:
+            getter = getattr(self.backend, "current_default_input", None)
+            if callable(getter):
+                current_input = str(getter() or "")
+        except Exception:
+            current_input = ""
+        state: dict[str, Any] = {
+            "output_keyword": out_kw,
+            "output_device": str(rt.get("device") or ""),
+            "output_running": bool(rt.get("running")),
+            "output_enabled": bool(rt.get("enabled", True)),
+            "output_error": str(rt.get("error") or ""),
+            "input_keyword": in_kw,
+            "current_input": current_input,
+            "input_switched": bool(getattr(self, "_default_input_switched", False)),
+            "auto_switch_input": bool(getattr(self, "_default_input_enabled", False)),
+        }
+        self._routing_cache = state
+        self._routing_at = now
+        return state
+
     def _default_input_state(self) -> dict[str, Any]:
         return {
             "enabled": self._default_input_enabled,
@@ -648,6 +695,7 @@ class VobeServer:
             self.logger.info("默认麦克风切换: %s", message)
         else:
             self.logger.warning("默认麦克风切换未生效: %s", message)
+        self._invalidate_audio_routing()
 
     def _restore_default_input(self) -> None:
         if not self._default_input_switched:
@@ -656,6 +704,7 @@ class VobeServer:
         self._default_input_switched = False
         self._default_input_message = message
         self.logger.info("默认麦克风恢复: %s", message)
+        self._invalidate_audio_routing()
 
     # ---- 本地驱动（声卡桥接）检测与卸载 ----
     def driver_status(self) -> dict[str, Any]:
@@ -849,6 +898,9 @@ class VobeServer:
                 },
             },
             "audio_uplink": self._audio_uplink_state(),
+            "audio_routing": self._audio_routing_state(),
+            "config_path": str(config.CONFIG_PATH),
+            "base_dir": str(config.BASE_DIR),
             "mouse": self.cfg["mouse"],
             "shortcuts": self.cfg["web"].get("shortcuts", []),
             "ime": self.cfg["ime"],

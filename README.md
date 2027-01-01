@@ -54,7 +54,7 @@
 
 ## 2. 界面预览
 
-**电脑端看板（默认窗口）**：左侧扫码入口（二维码随窗口自适应）、访问地址、6 位配对码（支持一键更换）；右侧实时链路监控、本地驱动状态、快捷配置。
+**电脑端看板（默认窗口）**：左侧扫码入口（二维码随窗口自适应）、访问地址、6 位配对码（支持一键更换）；右侧实时链路监控（含输出设备与输入法麦克风去向）、本地驱动状态、快捷配置。
 
 ![电脑端看板](docs/images/dashboard.png)
 
@@ -196,7 +196,8 @@ vobe/
 ├── 启动VOBE.bat                # Windows 源码快捷启动脚本
 ├── install_deps.py            # 依赖安装辅助
 ├── selftest.py                # 本地闭环自检（鉴权/状态/指令/音频落盘）
-├── config.json                # 端口、配对码、音频、鼠标、热键、快捷键配置
+├── config.example.json        # 配置示例模板（平台专用设备留空，运行时按平台自动选择）
+├── config.json                # 运行时本地配置（已忽略，不随仓库/安装包分发）
 ├── requirements.txt
 ├── VOBE.spec                  # PyInstaller 配置（三平台共用）
 ├── docs/images/               # README 界面截图
@@ -238,7 +239,7 @@ vobe/
 2. 双击 `VOBE.exe`（首次 SmartScreen 选「更多信息 → 仍要运行」）；
 3. 看板弹出后，按第 8 节「操作指引」扫码使用。
 
-> 便携运行：程序会在 exe 所在目录生成 `logs/`、`recordings/`、`certs/` 并读写 `config.json`，整个目录可拷贝迁移。
+> 便携运行：Windows / Linux 会在 exe 所在目录生成 `logs/`、`recordings/`、`certs/` 与本地 `config.json`（只记录用户覆盖过的字段），整个目录可拷贝迁移；macOS 打包应用的运行时数据位于 `~/Library/Application Support/VOBE/`。发行包不再内置 `config.json`，首次启动自动按当前平台生成。
 
 ### 7.2 源码启动（Windows）
 
@@ -317,7 +318,7 @@ macOS 需在「系统设置 → 隐私与安全性 → 辅助功能」授权终�
 | 区域 | 作用 |
 | --- | --- |
 | 扫码连接入口 | 自适应二维码、访问地址（复制/打开）、6 位配对码（支持一键更换）、当前网卡 IP |
-| 实时链路监控 | 手机端连接状态、音频上行状态（格式/分片数）、最近键鼠指令 |
+| 实时链路监控 | 手机端连接状态、音频上行状态（格式/分片数）、最近键鼠指令，以及底部两条音频去向：**输出设备**（声音送往哪个播放端）与**输入法麦克风**（输入法当前采音的系统默认输入设备） |
 | 本地驱动 · 声卡桥接 | 当前系统声卡桥接组件状态；未安装可跳转下载/复制命令；已就绪可一键卸载 |
 | 快捷配置 | 鼠标灵敏度、语音输入法热键（可点击热改）、音频本地落盘调试开关（默认关闭，可点击手动开启/关闭）及「清空落盘」按钮（二次确认后清理音频文件）、默认麦克风切换状态 |
 | 诊断日志 | 底部可折叠抽屉；展开后是 17 项「链路自检」胶囊（悬停看详情，只观测不阻断主流程） |
@@ -331,7 +332,12 @@ macOS 需在「系统设置 → 隐私与安全性 → 辅助功能」授权终�
 
 ## 9. 配置说明
 
-`config.json` 位于程序所在目录（源码运行为工程根目录，打包后为 exe 所在目录），采用「默认配置 + 用户配置」分段合并，缺失字段自动回退默认值：
+VOBE 采用「平台默认配置 + 用户覆盖」的分层配置，仓库与发行包都不再携带 Windows 专用的 `config.json`：
+
+- **源码运行**：配置文件为工程根目录的 `config.json`（已加入 `.gitignore`，不会误提交）；`config.example.json` 是完整字段模板。
+- **打包运行**：Windows / Linux 为可执行文件所在目录的 `config.json`；macOS 为 `~/Library/Application Support/VOBE/config.json`（避免写入只读的 `.app` 包内部）。
+- **只写用户明确改过的字段**：`save_config()` 只持久化相对当前平台默认值有差异的字段（如 `pair_code`、用户自定义热键/灵敏度），不会把平台默认值固化进文件；未写出的字段在启动时自动回退当前平台默认值。
+- **平台专用设备自动选择**：`audio.output_device_keyword` / `audio.input_device_keyword` 留空或省略时，Windows 默认 `CABLE Input` / `CABLE Output`，macOS 默认 `BlackHole 2ch` / `BlackHole 2ch`，Linux 默认 `vobe_sink` / `vobe_sink`；只有用户显式填写非空关键字才会覆盖平台默认。
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
@@ -343,22 +349,22 @@ macOS 需在「系统设置 → 隐私与安全性 → 辅助功能」授权终�
 | `security.rotate_pair_code_after_pairing` | `true` | 成功配对后自动轮换 6 位配对码并关闭旧的已鉴权会话，旧码/旧二维码立即失效 |
 | `audio.format` / `sample_rate` / `channels` | `webm_opus` / `16000` / `1` | 音频上传格式 |
 | `audio.save_enabled` / `save_path` | `false` / `recordings` | 调试落盘默认关闭，仅在看板点击“开启落盘”后生效并写回配置；目录为保存路径 |
-| `audio.output_device_keyword` | `CABLE Input` | 实时输出目标（虚拟声卡播放端关键字） |
-| `audio.input_device_keyword` | `CABLE Output` | 自动切换默认麦克风的关键字（录音端） |
-| `audio.auto_switch_input` | `true`（当前配置） | 配对后自动切默认麦克风，断开/退出恢复 |
+| `audio.output_device_keyword` | 平台默认（见上） | 实时输出目标（虚拟声卡播放端关键字）；留空自动取平台默认 |
+| `audio.input_device_keyword` | 平台默认（见上） | 自动切换默认麦克风的关键字（录音端）；留空自动取平台默认 |
+| `audio.auto_switch_input` | `false`（默认） | 配对后自动把系统默认麦克风切到虚拟录音端，断开/退出恢复；可在看板开启并持久化 |
 | `audio.rt_output_enabled` | `true` | 解码后写虚拟声卡实时输出 |
 | `audio.max_buffer_seconds` | `0.6` | 实时输出缓冲上限 |
 | `mouse.sensitivity` / `wheel_ratio` / `inertia` | `1.0` / `1.5` / `true` | 鼠标灵敏度、滚轮比例与惯性 |
 | `ime.voice_trigger` | `off` | `off` / `wechat` / `doubao` / `custom` |
 | `ime.voice_mode` | `hold` | `hold` 按住说话 / `toggle` 单击切换 |
 | `ime.voice_hotkey` | `""` | 自定义语音热键组合键 |
-| `web.shortcuts` | 6 个默认按键 | 手机端快捷按键表 |
+| `web.shortcuts` | 6 个平台默认按键 | 手机端快捷按键表（Windows/Linux 为 Ctrl，macOS 为 Cmd） |
 | `discovery.enabled` | `false` | 可选 UDP 局域网发现 |
 | `dashboard.log_collapsed` | `true` | 看板启动时诊断日志抽屉是否折叠 |
 | `dashboard.selfcheck_collapsed` | `true` | 看板启动时链路自检抽屉是否折叠 |
 | `log_level` | `INFO` | 日志级别 |
 
-`/api/status` 会返回当前生效的版本号、平台、权限、音频统计、连接列表、默认麦克风状态、驱动状态等，排查问题时可先看它。
+`/api/status` 会返回当前生效的版本号、平台、权限、音频统计、连接列表、默认麦克风状态、驱动状态、`audio_routing`（`output_keyword` / `output_device` / `output_running` / `output_enabled` / `output_error` / `input_keyword` / `current_input` / `input_switched` / `auto_switch_input`）、`config_path` 与 `base_dir`，排查问题时可先看它。其中 `audio_routing.current_input` 是系统当前默认录音端（输入法实际采音来源），`output_device` 是实时输出实际解析到的设备名，两者与看板「实时链路监控」底部的两列音频去向一一对应。
 
 ---
 
@@ -399,7 +405,7 @@ python -m PyInstaller VOBE.spec --noconfirm --clean
 
 也可双击 `build_exe.bat`（固定使用本机带完整 Tcl/Tk 与全部依赖的 Python 解释器）。产物在 `dist/VOBE.exe`。
 
-- `VOBE.spec` 为三平台共用：Windows 出单文件 exe（内嵌 `static/`、`assets/`、`config.json`，图标 `assets/logo.ico`）；macOS 出 `VOBE.app`（onedir Bundle）；Linux 出 onedir 目录 `dist/VOBE/`。
+- `VOBE.spec` 为三平台共用：Windows 出单文件 exe（内嵌 `static/`、`assets/`，图标 `assets/logo.ico`）；macOS 出 `VOBE.app`（onedir Bundle）；Linux 出 onedir 目录 `dist/VOBE/`。`config.json` 不再内嵌进安装包，运行时按当前平台默认值生成并只记录用户覆盖。
 - 打包前请先关闭正在运行或驻留托盘的 `VOBE.exe`，否则覆盖失败。
 
 ---
@@ -408,7 +414,7 @@ python -m PyInstaller VOBE.spec --noconfirm --clean
 
 ```powershell
 python selftest.py                                        # 本地闭环自检
-python -m unittest discover -s tests -q                   # 全部单测（53 项）
+python -m unittest discover -s tests -q                   # 全部单测（60 项）
 python -m unittest tests.test_platform tests.test_driver_check -v
 ```
 
@@ -416,7 +422,8 @@ python -m unittest tests.test_platform tests.test_driver_check -v
 - `tests/test_platform.py`：平台工厂选择、组合键解析、macOS / Linux 键表、`pactl` 解析、默认麦克风切换 mock、看板热键校验；
 - `tests/test_driver_check.py`：三平台驱动检测状态机（就绪 / 部分匹配 / 未安装）与卸载/下载引导；
 - `tests/test_rt_output.py`：实时音频流式解码回归（首帧在 EOF 前产出、已播放音频不重复解码、关闭输入流可快速退出、`finish()` 写完并播放缓冲尾音后再关闭输出流、收尾超时强制停止）；
-- `tests/test_audio_ownership.py`：多连接录音归属与状态同步（非持有者断开/结束不影响录音、持有者断线释放热键与资源、`audio_end` 等待实时输出收尾后才释放语音热键、持有者断线收尾超时仍兜底清理、过期 `recording_id` 拒绝、配对后轮换配对码并接管旧会话、非持有者不能释放语音热键）。
+- `tests/test_audio_ownership.py`：多连接录音归属与状态同步（非持有者断开/结束不影响录音、持有者断线释放热键与资源、`audio_end` 等待实时输出收尾后才释放语音热键、持有者断线收尾超时仍兜底清理、过期 `recording_id` 拒绝、配对后轮换配对码并接管旧会话、非持有者不能释放语音热键）；
+- `tests/test_config_platform.py`：平台专用配置分层（空关键字回退平台默认、显式自定义保留、首次启动只写最小覆盖字段、平台默认值不被固化、macOS 数据目录与其他平台基目录解析、`audio_routing` 状态与缓存、看板音频去向文案格式化）。
 
 ### 触控板延迟排查（长语音场景）
 

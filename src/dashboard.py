@@ -447,6 +447,14 @@ class VobeDashboard:
         self.last_value, self.last_sub, self.last_dot = self._metric_card(
             metrics, 2, "最近键鼠指令", "keyboard")
 
+        route = tk.Frame(monitor.body, bg=COLORS["surface"])
+        route.pack(fill="x", pady=(10, 0))
+        route.columnconfigure((0, 1), weight=1, uniform="route")
+        self.output_device_label = self._route_card(
+            route, 0, "输出设备（送往声卡播放端）", "speaker")
+        self.input_mic_label = self._route_card(
+            route, 1, "输入法麦克风（系统当前默认输入）", "mic")
+
         self._build_driver_card(right)
 
         config_card = Card(right, "快捷配置（config.json）", icon="sliders-horizontal")
@@ -481,6 +489,60 @@ class VobeDashboard:
                        font=(FONT_MONO, 9))
         sub.pack(anchor="w", pady=(6, 0))
         return value, sub, dot
+
+    def _route_card(self, parent: tk.Frame, col: int, title: str,
+                    icon: str) -> tk.Label:
+        """实时链路监控底部的音频去向信息条：左列输出设备，右列输入法麦克风。"""
+        card = tk.Frame(parent, bg=COLORS["panel"], highlightbackground=COLORS["border"],
+                        highlightthickness=1, padx=10, pady=6)
+        card.grid(row=0, column=col, sticky="nsew", padx=(0, 10) if col == 0 else 0)
+        head = tk.Frame(card, bg=COLORS["panel"])
+        head.pack(anchor="w", fill="x")
+        self._icon(head, icon, 11, COLORS["text_secondary"], COLORS["panel"]).pack(
+            side="left", padx=(0, 6))
+        tk.Label(head, text=title, bg=COLORS["panel"], fg=COLORS["text_secondary"],
+                 font=(FONT_SANS, 8)).pack(side="left")
+        value = tk.Label(card, text="—", bg=COLORS["panel"], fg=COLORS["cyan"],
+                         font=(FONT_MONO, 9, "bold"), anchor="w")
+        value.pack(anchor="w", fill="x", pady=(3, 0))
+        return value
+
+    @staticmethod
+    def _format_audio_routing(routing: dict[str, Any] | None,
+                              audio_cfg: dict[str, Any] | None) -> tuple[str, str]:
+        """把 /api/status 的 audio_routing 转成看板两列文案。
+
+        - 输出设备：优先实时输出已解析到的真实设备名，未启动时显示配置关键字并标注状态；
+        - 输入法麦克风：优先系统当前默认输入（输入法实际取音来源），读取失败回退配置关键字。
+        """
+        routing = routing or {}
+        audio_cfg = audio_cfg or {}
+        out_kw = str(routing.get("output_keyword")
+                     or audio_cfg.get("output_device_keyword") or "").strip()
+        out_dev = str(routing.get("output_device") or "").strip()
+        enabled = routing.get("output_enabled", audio_cfg.get("rt_output_enabled", True))
+        err = str(routing.get("output_error") or "").strip()
+        if err:
+            out_text = f"{out_dev or out_kw or '未配置'}（不可用）"
+        elif enabled is False:
+            out_text = f"{out_kw or out_dev or '未配置'}（输出关闭）"
+        else:
+            out_text = out_dev or out_kw or "未配置"
+
+        in_kw = str(routing.get("input_keyword")
+                    or audio_cfg.get("input_device_keyword") or "").strip()
+        current_in = str(routing.get("current_input") or "").strip()
+        if current_in:
+            in_text = current_in
+        elif in_kw:
+            in_text = f"{in_kw}（配置）"
+        else:
+            in_text = "未识别"
+        return out_text, in_text
+
+    @staticmethod
+    def _shorten_device_name(text: str, limit: int = 34) -> str:
+        return text if len(text) <= limit else text[:limit - 1] + "…"
 
     def _config_row(self, parent: tk.Frame, row: int, col: int, label: str, sub: str,
                     icon: str = "circle") -> tk.Label:
@@ -1205,6 +1267,14 @@ class VobeDashboard:
             self.audio_value.configure(text="待机", fg=COLORS["text_disabled"])
             self.audio_dot.configure(image=self._dot_photo(COLORS["text_disabled"], 9))
         self.audio_sub.configure(text=f"WebM/Opus · {frames} 分片")
+        out_text, in_text = self._format_audio_routing(
+            self.status.get("audio_routing"), self.status.get("audio") or {})
+        self.output_device_label.configure(
+            text=self._shorten_device_name(out_text, 30),
+            fg=COLORS["text_disabled"] if "输出关闭" in out_text else COLORS["cyan"])
+        self.input_mic_label.configure(
+            text=self._shorten_device_name(in_text, 30),
+            fg=COLORS["amber"] if "未识别" in in_text else COLORS["cyan"])
 
         cert_error = self.status.get("cert_error")
         if cert_error:

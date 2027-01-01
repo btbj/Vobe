@@ -32,3 +32,5 @@ Thumbs.db
 .env
 .env.*
 config.local.json
+# 运行时本地配置（按机器生成并含配对码，模板见 config.example.json）
+config.json

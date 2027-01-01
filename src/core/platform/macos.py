@@ -319,6 +319,9 @@ class MacOSBackend(PlatformBackend):
             return names
         return sounddevice_input_names()
 
+    def current_default_input(self) -> str:
+        return self._current_input()
+
     def switch_default_input(self, keyword: str) -> tuple[bool, str]:
         kw = str(keyword or "").strip().lower()
         if not kw:

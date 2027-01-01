@@ -51,7 +51,7 @@ a = Analysis(
     ['app.py'],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[('static', 'static'), ('assets', 'assets'), ('config.json', '.')],
+    datas=[('static', 'static'), ('assets', 'assets')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

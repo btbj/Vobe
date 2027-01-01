@@ -137,3 +137,7 @@ class PlatformBackend(ABC):
     def list_input_devices(self) -> list[str]:
         """列出可用录音端点友好名（诊断用）。"""
         return []
+
+    def current_default_input(self) -> str:
+        """返回系统当前默认录音端友好名；平台未实现或读取失败时返回空串。"""
+        return ""

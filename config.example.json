@@ -1,0 +1,43 @@
+{
+  "_comment": "VOBE 用户配置示例：复制为 config.json 后只填写需要覆盖的字段，其余字段自动使用当前平台默认值。output_device_keyword / input_device_keyword 留空或省略时按平台自动选择：Windows 为 CABLE Input / CABLE Output，macOS 为 BlackHole 2ch / BlackHole 2ch，Linux 为 vobe_sink / vobe_sink。web.shortcuts 省略时 Windows/Linux 默认 Ctrl、macOS 默认 Cmd。",
+  "host": "0.0.0.0",
+  "port": 8080,
+  "pair_code": "",
+  "security": {
+    "https_enabled": true,
+    "cert_host": "vobe.local",
+    "allowed_origins": [],
+    "rotate_pair_code_after_pairing": true
+  },
+  "audio": {
+    "format": "webm_opus",
+    "sample_rate": 16000,
+    "channels": 1,
+    "save_enabled": false,
+    "save_path": "recordings",
+    "max_buffer_seconds": 0.6,
+    "output_device_keyword": "",
+    "input_device_keyword": "",
+    "auto_switch_input": false,
+    "rt_output_enabled": true
+  },
+  "mouse": {
+    "sensitivity": 1.0,
+    "wheel_ratio": 1.5,
+    "inertia": true
+  },
+  "ime": {
+    "voice_trigger": "off",
+    "voice_mode": "hold",
+    "voice_hotkey": ""
+  },
+  "web": {
+    "title": "VOBE"
+  },
+  "discovery": {
+    "enabled": false,
+    "udp_port": 28766,
+    "interval_seconds": 3
+  },
+  "log_level": "INFO"
+}

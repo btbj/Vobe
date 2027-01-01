@@ -118,9 +118,11 @@ class AudioSwitchMockTests(unittest.TestCase):
                 ok, msg = backend.switch_default_input("blackhole")
                 self.assertTrue(ok, msg)
                 self.assertEqual(state["current"], "BlackHole 2ch")
+                self.assertEqual(backend.current_default_input(), "BlackHole 2ch")
                 ok, msg = backend.restore_default_input()
                 self.assertTrue(ok, msg)
                 self.assertEqual(state["current"], "MacBook Pro Microphone")
+                self.assertEqual(backend.current_default_input(), "MacBook Pro Microphone")
                 ok, msg = backend.switch_default_input("missing-device")
                 self.assertFalse(ok)
 
@@ -157,9 +159,11 @@ class AudioSwitchMockTests(unittest.TestCase):
                 ok, msg = backend.switch_default_input("vobe_sink")
                 self.assertTrue(ok, msg)
                 self.assertEqual(state["current"], "vobe_sink.monitor")
+                self.assertEqual(backend.current_default_input(), "vobe_sink.monitor")
                 ok, msg = backend.restore_default_input()
                 self.assertTrue(ok, msg)
                 self.assertEqual(state["current"], "alsa_output.pci.analog-stereo.monitor")
+                self.assertEqual(backend.current_default_input(), "alsa_output.pci.analog-stereo.monitor")
                 ok, msg = backend.switch_default_input("no-such-source")
                 self.assertFalse(ok)
 
