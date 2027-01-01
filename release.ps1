@@ -90,18 +90,30 @@ function Get-VobePython {
 }
 
 # ---------------- 状态查询 ----------------
+function Get-GitHubHeaders {
+    # 私有仓库/避免匿名限流时可先设置环境变量 GITHUB_TOKEN（或 GH_TOKEN）：仅需读权限
+    $h = @{ "User-Agent" = "vobe-release-script"; Accept = "application/vnd.github+json" }
+    $token = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { "" }
+    if ($token) { $h["Authorization"] = "Bearer $token" }
+    return $h
+}
+
 function Show-Status {
     Write-Step "查询 VOBE 最近发布状态"
+    if (-not ($env:GITHUB_TOKEN -or $env:GH_TOKEN)) {
+        Write-Warn "未设置 GITHUB_TOKEN/GH_TOKEN：私有仓库可能返回 404 或触发匿名限流"
+    }
     try {
         $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoGithub/releases/latest" `
-            -Headers @{ "User-Agent" = "vobe-release-script"; Accept = "application/vnd.github+json" } -TimeoutSec 20
+            -Headers (Get-GitHubHeaders) -TimeoutSec 20
         Write-Host ("  最新 Release: {0}  发布时间: {1}" -f $rel.tag_name, $rel.published_at)
     } catch {
-        Write-Warn "未取到最新 Release（可能尚未发布过）：$($_.Exception.Message)"
+        Write-Warn "未取到最新 Release（可能尚未发布过，或仓库为私有需设置 GITHUB_TOKEN）：$($_.Exception.Message)"
     }
     try {
         $runs = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoGithub/actions/workflows/release.yml/runs?per_page=5" `
-            -Headers @{ "User-Agent" = "vobe-release-script"; Accept = "application/vnd.github+json" } -TimeoutSec 20
+            -Headers (Get-GitHubHeaders) -TimeoutSec 20
+        if ($runs.workflow_runs.Count -eq 0) { Write-Host "  暂无 release.yml 运行记录" }
         foreach ($r in $runs.workflow_runs) {
             Write-Host ("  run #{0}  [{1}]  {2}  {3}" -f $r.run_number, $r.status, $r.conclusion, $r.html_url)
         }
@@ -229,7 +241,7 @@ if ($Watch) {
         Start-Sleep -Seconds 20
         try {
             $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoGithub/releases/tags/$tag" `
-                -Headers @{ "User-Agent" = "vobe-release-script"; Accept = "application/vnd.github+json" } -TimeoutSec 20
+                -Headers (Get-GitHubHeaders) -TimeoutSec 20
             $names = @($rel.assets | ForEach-Object { $_.name })
             Write-Host ("    Release 已发布：{0}，产物 {1} 个" -f $rel.tag_name, $names.Count)
             if ($names -contains "VOBE-windows-x64.zip") { $published = $true; break }
