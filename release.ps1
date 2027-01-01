@@ -11,7 +11,12 @@
     5. 推送到 GitHub（github）与码云（origin）两个远程
     6. GitHub Actions 的 release.yml 自动构建 Windows / Linux / macOS(arm64+x64)
        并发布 GitHub Release（码云镜像为可选步骤）
-    7. 可选 -Watch：轮询 GitHub Release 直到发布完成
+    7. 默认在「新的 PowerShell 窗口」打开实时发版进度面板（release-panel.ps1），
+       可实时查看 9 个 job 的阶段、耗时、当前步骤与最终产物；关闭窗口不影响云端构建
+
+  注意：版本提交信息不能带 [skip ci]。GitHub 会读取 push 携带提交信息里的
+  skip 指令来跳过所有 push 触发的工作流（包括 tag 推送），会导致 release.yml
+  根本不启动。仅 release.yml 内机器人回写 main 的提交保留 [skip ci]。
 
 .PARAMETER Version
   指定版本号 x.y.z；留空则自动补丁号 +1。
@@ -23,7 +28,10 @@
   只做检查并打印将要执行的步骤，不修改文件、不提交、不推送。
 
 .PARAMETER Watch
-  推送后轮询 GitHub Release，直到该版本发布完成或超时（20 分钟）。
+  不新开窗口，而是在当前终端前台运行实时发版进度面板，直到发布完成或超时。
+
+.PARAMETER NoPanel
+  只推送并打印 Actions/Release 链接，不打开实时进度面板。
 
 .PARAMETER Status
   只查询最近一次 GitHub Release 与最近一次 release 流水线运行结果。
@@ -43,6 +51,7 @@ param(
     [switch]$Prerelease,
     [switch]$DryRun,
     [switch]$Watch,
+    [switch]$NoPanel,
     [switch]$Status
 )
 
@@ -89,19 +98,38 @@ function Get-VobePython {
     return $null
 }
 
+# ---------------- GitHub 凭据 ----------------
+# 令牌解析顺序：环境变量 GITHUB_TOKEN / GH_TOKEN -> git credential helper（本机推送 GitHub 已保存的凭据）
+# 只在本进程内存中使用，不落盘、不打印。
+function Get-GitHubToken {
+    if ($script:GhTokenResolved) { return $script:GhToken }
+    $script:GhTokenResolved = $true
+    $script:GhToken = ""
+    if ($env:GITHUB_TOKEN) { $script:GhToken = $env:GITHUB_TOKEN; return $script:GhToken }
+    if ($env:GH_TOKEN) { $script:GhToken = $env:GH_TOKEN; return $script:GhToken }
+    $g = Get-Git
+    if ($g) {
+        try {
+            $out = ("protocol=https`nhost=github.com`n`n" | & $g credential fill 2>$null)
+            $line = @($out | Where-Object { $_ -match '^password=' }) | Select-Object -First 1
+            if ($line) { $script:GhToken = ($line -replace '^password=', '').Trim() }
+        } catch { }
+    }
+    return $script:GhToken
+}
+
 # ---------------- 状态查询 ----------------
 function Get-GitHubHeaders {
-    # 私有仓库/避免匿名限流时可先设置环境变量 GITHUB_TOKEN（或 GH_TOKEN）：仅需读权限
     $h = @{ "User-Agent" = "vobe-release-script"; Accept = "application/vnd.github+json" }
-    $token = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { "" }
+    $token = Get-GitHubToken
     if ($token) { $h["Authorization"] = "Bearer $token" }
     return $h
 }
 
 function Show-Status {
     Write-Step "查询 VOBE 最近发布状态"
-    if (-not ($env:GITHUB_TOKEN -or $env:GH_TOKEN)) {
-        Write-Warn "未设置 GITHUB_TOKEN/GH_TOKEN：私有仓库可能返回 404 或触发匿名限流"
+    if (-not (Get-GitHubToken)) {
+        Write-Warn "未找到 GitHub 凭据（未设 GITHUB_TOKEN/GH_TOKEN，git credential 也没有）：私有仓库可能返回 404 或触发匿名限流"
     }
     try {
         $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoGithub/releases/latest" `
@@ -183,7 +211,7 @@ if ($LASTEXITCODE -eq 0) { Fail "tag $tag 已存在，请换一个版本号（�
 if ($DryRun) {
     Write-Step "DryRun 模式：以下动作不会真正执行"
     Write-Host "  1) python tools/set_version.py $newVersion"
-    Write-Host "  2) git add src/version.py && git commit -m `"chore(release): $tag [skip ci]`""
+    Write-Host "  2) git add src/version.py && git commit -m `"chore(release): $tag`"（不带 [skip ci]）"
     Write-Host "  3) git tag $tag"
     Write-Host "  4) git push $RemoteGitee main + tag；git push $RemoteGithub main + tag"
     Write-Host "  5) GitHub Actions release.yml 自动打包三平台并发布 GitHub Release"
@@ -198,7 +226,8 @@ if ($LASTEXITCODE -ne 0) { Fail "写入 src/version.py 失败。" }
 & $git add src/version.py
 & $git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
-    & $git -c user.name="Vobe Developer" -c user.email="vobe@localhost" commit -m "chore(release): $tag [skip ci]" | Out-Null
+    # 不能带 [skip ci]：skip 指令会连带跳过指向该提交的 tag 推送，导致 release.yml 不启动
+    & $git -c user.name="Vobe Developer" -c user.email="vobe@localhost" commit -m "chore(release): $tag" | Out-Null
     Write-Ok "已提交 src/version.py -> $newVersion"
 } else {
     Write-Ok "src/version.py 已是 $newVersion，无需新提交"
@@ -232,27 +261,39 @@ Write-Ok "GitHub 已收到 $tag，release.yml 已触发"
 $releaseUrl = "https://github.com/$RepoGithub/releases/tag/$tag"
 $actionsUrl = "https://github.com/$RepoGithub/actions/workflows/release.yml"
 
-# ---------------- 6. 可选：等待发布完成 ----------------
+$tagSha = (& $git rev-parse "$tag^{commit}").Trim()
+$panelScript = Join-Path $Repo "release-panel.ps1"
+
+# ---------------- 6. 实时发版进度面板 ----------------
 if ($Watch) {
-    Write-Step "等待 GitHub Actions 三端构建与 Release 发布（最多 20 分钟）"
-    $deadline = (Get-Date).AddMinutes(20)
-    $published = $false
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 20
-        try {
-            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoGithub/releases/tags/$tag" `
-                -Headers (Get-GitHubHeaders) -TimeoutSec 20
-            $names = @($rel.assets | ForEach-Object { $_.name })
-            Write-Host ("    Release 已发布：{0}，产物 {1} 个" -f $rel.tag_name, $names.Count)
-            if ($names -contains "VOBE-windows-x64.zip") { $published = $true; break }
-        } catch {
-            Write-Host "    构建/发布进行中…（$(Get-Date -Format 'HH:mm:ss')）"
-        }
+    if (Test-Path -LiteralPath $panelScript) {
+        Write-Step "在当前终端打开实时发版进度面板（Ctrl+C 退出，云端构建不受影响）"
+        & $panelScript -Tag $tag -Sha $tagSha -Repo $RepoGithub
+    } else {
+        Write-Warn "未找到 release-panel.ps1，跳过实时面板；请到 $actionsUrl 查看进度"
     }
-    if ($published) { Write-Ok "三端发布完成：$releaseUrl" } else { Write-Warn "等待超时，请到 Actions 页面查看：$actionsUrl" }
+} elseif (-not $NoPanel) {
+    if (Test-Path -LiteralPath $panelScript) {
+        $shell = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+        if (-not $shell) { $shell = "powershell.exe" }
+        $panelArgs = @(
+            "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", "`"$panelScript`"",
+            "-Tag", $tag, "-Sha", $tagSha, "-Repo", $RepoGithub, "-PauseOnExit"
+        )
+        try {
+            Start-Process -FilePath $shell -ArgumentList $panelArgs -WorkingDirectory $Repo | Out-Null
+            Write-Ok "已在新 PowerShell 窗口打开「三端发版实时进度面板」（关闭窗口不影响云端构建）"
+        } catch {
+            Write-Warn "打开实时进度面板失败：$($_.Exception.Message)"
+        }
+    } else {
+        Write-Warn "未找到 release-panel.ps1，跳过实时面板"
+    }
 }
 
 Write-Host ""
 Write-Host "三端发版已提交：$tag" -ForegroundColor Green
 Write-Host "  流水线进度：$actionsUrl"
 Write-Host "  发布下载页：$releaseUrl"
+if ($NoPanel) { Write-Host "  手动看板：pwsh -NoProfile -File .\release-panel.ps1 -Tag $tag -Sha $tagSha" }

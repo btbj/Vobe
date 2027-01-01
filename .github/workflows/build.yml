@@ -3,6 +3,10 @@ name: ci
 on:
   push:
     branches: [main]
+    # release.ps1 的版本提交只改 src/version.py，无需再跑一遍通用 CI
+    #（该提交不能带 [skip ci]，否则指向它的 tag 推送也会被跳过，release.yml 不启动）
+    paths-ignore:
+      - 'src/version.py'
   pull_request:
   workflow_dispatch:
 
