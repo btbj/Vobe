@@ -276,7 +276,7 @@ vobe/
 ├── VOBE.spec                  # 三平台共用的 PyInstaller 配置
 ├── docs/images/               # README 界面截图
 ├── src/
-│   ├── version.py             # 版本号单一来源（当前 1.4.2）
+│   ├── version.py             # 版本号单一来源（APP_VERSION）
 │   ├── dashboard.py           # Tkinter 看板（扫码/监控/配置/日志/自检/托盘）
 │   ├── server.py              # aiohttp 服务、TLS、指令路由与音频上行
 │   ├── auth.py / config.py    # 配对鉴权、分层配置
@@ -340,6 +340,7 @@ python -m PyInstaller VOBE.spec --noconfirm --clean
 - 推送版本提交与 tag 后脚本立即返回 GitHub Actions 与 Release 链接，默认不在对话里等待构建；需要终端等待时加 `-Watch`。
 - `.github/workflows/release.yml` 依次执行 `prepare → test → build → release → summary`，一次产出 Windows x64、Linux x64、macOS arm64、macOS x64 四个产物，并发布到 [GitHub Releases](https://github.com/btbj/Vobe/releases)。
 - 安装包附件只发布在 GitHub Release，不同步到码云（避免附件上传拖慢发版）；代码与 tag 仍同步到码云镜像。
+- CI 与发版工作流均使用 Node.js 24 运行时的 Actions 版本，避免 Node.js 20 弃用警告。
 - 版本号单一来源为 `src/version.py` 的 `APP_VERSION`，由 `tools/set_version.py <x.y.z>` 改写。
 
 ---
