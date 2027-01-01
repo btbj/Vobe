@@ -1,5 +1,7 @@
 # VOBE
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 > **用手机当电脑的无线麦克风和无线键鼠**：电脑端一个 Python 程序同时起 HTTP + WebSocket 服务，手机扫码打开网页即可在电脑上「按住说话 + 触控板 + 滚轮 + 快捷键」，语音识别交给电脑上已有的输入法完成。
 
 支持 **Windows 10/11**（主力，已打包单文件 exe，v1.4.0），macOS / Linux 后端代码已就绪（待真机验证）。不装手机 App、不依赖云端、数据只在局域网内流转。
@@ -449,8 +451,21 @@ python -m unittest tests.test_platform tests.test_driver_check -v
 
 ## 15. 开源许可与致谢
 
+### 15.1 本项目许可
+
+VOBE 源码采用 **MIT License** 开源，许可全文见仓库根目录 [`LICENSE`](LICENSE)，Copyright (c) 2027 btbj。
+
+- 你可以自由使用、复制、修改、合并、发布、分发、再授权或销售本软件的副本，包括商用与闭源集成；
+- 唯一条件是保留版权声明与许可声明（在源码副本或重要部分中附带 `LICENSE` 文本）；
+- 软件按「现状」提供，不附带任何明示或默示担保，作者不对使用后果承担责任。
+
+### 15.2 第三方组件
+
+本项目的图标与运行依赖来自开源社区，各自遵循其原始许可，**不因本项目采用 MIT 而改变**：
+
 - 图标：[Lucide](https://lucide.dev/) `lucide-static@0.469.0`，ISC License（许可文本见 `assets/lucide/LICENSE`）；
-- 主要依赖：`aiohttp`、`qrcode`、`Pillow`、`PyAV`、`sounddevice`、`numpy`、`cryptography`、`pystray`、`PyInstaller`；
+- 主要依赖：`aiohttp`（Apache-2.0）、`qrcode`（BSD）、`Pillow`（HPND）、`cryptography`（Apache-2.0 / BSD-3-Clause）、`PyAV`（BSD-3-Clause）、`sounddevice`（MIT）、`numpy`（BSD-3-Clause）、`pystray`（LGPLv3）、`python-xlib`（LGPL-2.1+）、`pyobjc`（MIT）、`PyInstaller`（GPL-2.0 + bootloader exception）；各组件具体条款以对应仓库的 LICENSE 文件为准；
+- 三端 Release 安装包使用 PyInstaller 打包，会一并分发上述第三方二进制/模块：PyInstaller 的 bootloader 例外允许打包产物按项目自选许可（MIT）分发，但再分发时仍需保留各第三方许可声明，并遵守 `pystray`（LGPLv3）等组件的条款；
 - 界面截图均由本项目实际运行画面截取（Windows 11，v1.4.0）。
 
 ---
