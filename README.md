@@ -81,7 +81,9 @@
 - 配对成功自动把系统默认麦克风切到虚拟麦克风录音端（`CABLE Output`），断开或退出自动恢复（`audio.auto_switch_input`）；
 - 音频本地落盘默认关闭，仅调试时可在看板「快捷配置」点击「开启落盘」手动开启（热生效并写回配置）；下方「清空落盘」按钮可在确认后清空 `recordings/` 中的音频文件（保留正在写入的当前文件，不影响其他类型文件与目录）；手机端有实时电平条与分片/字节统计；
 - **单持有者语音会话**：服务端为每次录音分配 `recording_id` 并记录所属连接，只有持有者能结束录音；其他窗口断开不会打断正在录音的手机，持有者意外断线时才会释放按住的输入法热键并停止录音/实时输出；新扫码配对会接管并关闭旧的已鉴权会话，旧连接的延迟清理不会影响新录音；音频上行状态通过 WebSocket 广播与 `/api/status` 双向校准，手机端与看板都不会残留“录音中”；
-- **末段音频收尾**：手机端按会话串行读取并发送 `MediaRecorder` 分片（上一片 `arrayBuffer()` 与 `ws.send()` 完成后才处理下一片），等最后一次 `dataavailable` 随 `onstop` 到达且发送链清空后，才依次发送 `audio_end` 与 `ime_voice_end`；服务端收到结束标记或持有者异常断线时，先等待实时输出把缓冲尾音解码播放完（`finish()`，1.5s 超时兜底强制停止），再释放按住的输入法语音热键，避免末段音频被提前截断。
+- **末段音频收尾**：手机端按会话串行读取并发送 `MediaRecorder` 分片（上一片 `arrayBuffer()` 与 `ws.send()` 完成后才处理下一片），等最后一次 `dataavailable` 随 `onstop` 到达且发送链清空后，才依次发送 `audio_end` 与 `ime_voice_end`；服务端收到结束标记或持有者异常断线时，先等待实时输出把缓冲尾音解码播放完，再释放按住的输入法语音热键。收尾等待时间不再固定 1.5s，而是按当前缓冲积压动态计算 `max(1.5s, 积压秒数 + 1.0s)` 并受 `audio.rt_drain_timeout_seconds` 上限约束，`audio_ended` 会携带 `output_result`（`finished` / `timeout` / `error` / `idle`）；
+- **实时输出缓冲可靠性**：输入缓冲按“缓冲延迟 `audio.buffer_max_seconds` + 字节硬上限 `audio.buffer_max_bytes`”双重保护，超限时不再截断 WebM 压缩流，而是将本次会话置为错误态并广播 `rt_output_error`，服务端立即结束录音、释放热键并通知手机端；解码失败或写入设备失败同样立即进入错误态并上报，旧会话的迟到回调通过 `session_id` 隔离；实时输出的 `start` / `stop` / `finish` 在线程池中串行执行，不阻塞 asyncio 事件循环；
+- **手机端发送背压**：音频分片串行发送前检查 `WebSocket.bufferedAmount`，超过阈值时等待回落；待发送分片超过积压上限或发送等待超时会明确结束本次收音并提示用户，不会静默丢弃分片；收尾等待整条发送链也有超时兜底，避免界面长期停在「正在收尾…」。
 
 ### 无线键鼠
 
@@ -354,7 +356,9 @@ VOBE 采用「平台默认配置 + 用户覆盖」的分层配置，仓库与发
 | `audio.input_device_keyword` | 平台默认（见上） | 自动切换默认麦克风的关键字（录音端）；留空自动取平台默认 |
 | `audio.auto_switch_input` | `false`（默认） | 配对后自动把系统默认麦克风切到虚拟录音端，断开/退出恢复；可在看板开启并持久化 |
 | `audio.rt_output_enabled` | `true` | 解码后写虚拟声卡实时输出 |
-| `audio.max_buffer_seconds` | `0.6` | 实时输出缓冲上限 |
+| `audio.buffer_max_seconds` | `2.0` | 实时输出允许的最大缓冲延迟（秒）：最早未消费分片超过该时长即判定溢出并结束当前会话，不截断压缩流 |
+| `audio.buffer_max_bytes` | `1048576` | 实时输出输入缓冲内存硬上限（字节），触发时同样失败退出而非删除旧字节 |
+| `audio.rt_drain_timeout_seconds` | `5.0` | 实时输出收尾最大等待上限（秒）；实际等待按积压动态计算并受该值约束 |
 | `mouse.sensitivity` / `wheel_ratio` / `inertia` | `1.0` / `1.5` / `true` | 鼠标灵敏度、滚轮比例与惯性 |
 | `ime.voice_trigger` | `off` | `off` / `wechat` / `doubao` / `custom` |
 | `ime.voice_mode` | `hold` | `hold` 按住说话 / `toggle` 单击切换 |
@@ -367,7 +371,7 @@ VOBE 采用「平台默认配置 + 用户覆盖」的分层配置，仓库与发
 
 状态接口分为三层：
 
-- `GET /api/status`（公开精简）：供手机页面与基础健康检查使用，返回 `version` / `platform` / `platform_display` / `title` / `connected`（仅统计已完成配对鉴权的连接，未鉴权连接不计入） / `session_uptime` / `audio_uplink` / `default_input`（仅 `enabled`、`switched`）/ `mouse`（仅 `sensitivity`、`wheel_ratio`、`inertia`）/ `shortcuts` / `ime`（仅 `voice_trigger`、`voice_mode`、`voice_hotkey`）以及白名单化的 `audio` 运行字段（`format` / `sample_rate` / `channels` / `save_enabled` / `rt_output_enabled` / `stats` / `rt_output` / `level`）。不包含 `pair_code`、本机路径、连接明细和诊断信息。
+- `GET /api/status`（公开精简）：供手机页面与基础健康检查使用，返回 `version` / `platform` / `platform_display` / `title` / `connected`（仅统计已完成配对鉴权的连接，未鉴权连接不计入） / `session_uptime` / `audio_uplink` / `default_input`（仅 `enabled`、`switched`）/ `mouse`（仅 `sensitivity`、`wheel_ratio`、`inertia`）/ `shortcuts` / `ime`（仅 `voice_trigger`、`voice_mode`、`voice_hotkey`）以及白名单化的 `audio` 运行字段（`format` / `sample_rate` / `channels` / `save_enabled` / `rt_output_enabled` / `stats` / `rt_output` / `level`）。其中 `audio.rt_output` 包含 `state`、`error_code`、`queued_bytes`、`queued_ms`、`rejected_bytes`、`last_finish_result`、`session_id` 等实时输出诊断字段。不包含 `pair_code`、本机路径、连接明细和诊断信息。
 - `GET /api/local/status`（仅本机看板）：在公开字段基础上增加 `pair_code`、`platform_permission`、`host`、`port`、`audio_routing`（`output_keyword` / `output_device` / `output_running` / `output_enabled` / `output_error` / `input_keyword` / `current_input` / `input_switched` / `auto_switch_input`）、`audio_driver`、`discovery`、`last_instruction` / `last_instruction_time`、`lan_ip`、`https_enabled`、`has_cert`、`tls_bound`、`cert_error`、`startup_error`，并在 `audio` 中附加设备关键字与完整的 `default_input` 状态。非 localhost 请求返回 403。其中 `audio_routing.current_input` 是系统当前默认录音端（输入法实际采音来源），`output_device` 是实时输出实际解析到的设备名，两者与看板「实时链路监控」底部的两列音频去向一一对应。
 - `GET /api/debug`（仅本机）：深度排查用，包含 `config_path`、`base_dir`、`cert_dir`、`cert_pair`、`cert_debug`、`clients`、`startup_log`、`startup_error`、`entry_marks`、`server_id`、`pid`、`module`、`frozen`、`meipass`、`module_file` 等；非 localhost 请求返回 403。
 
@@ -427,6 +431,8 @@ python -m unittest tests.test_platform tests.test_driver_check -v
 - `tests/test_platform.py`：平台工厂选择、组合键解析、macOS / Linux 键表、`pactl` 解析、默认麦克风切换 mock、看板热键校验；
 - `tests/test_driver_check.py`：三平台驱动检测状态机（就绪 / 部分匹配 / 未安装）与卸载/下载引导；
 - `tests/test_rt_output.py`：实时音频流式解码回归（首帧在 EOF 前产出、已播放音频不重复解码、关闭输入流可快速退出、`finish()` 写完并播放缓冲尾音后再关闭输出流、收尾超时强制停止）；
+- `tests/test_rt_output_reliability.py`：实时输出缓冲可靠性（延迟/字节溢出中止而不截断、写入失败触发 `rt_write_error`、错误态 `finish()` 返回 `error`、动态收尾超时受配置上限约束、状态字段完整）；
+- `tests/test_ws_security.py`：WebSocket Origin/可信 Host 校验、单连接/IP 配对失败限流与错误状态清理；
 - `tests/test_audio_ownership.py`：多连接录音归属与状态同步（非持有者断开/结束不影响录音、持有者断线释放热键与资源、`audio_end` 等待实时输出收尾后才释放语音热键、持有者断线收尾超时仍兜底清理、过期 `recording_id` 拒绝、配对后轮换配对码并接管旧会话、非持有者不能释放语音热键）；
 - `tests/test_config_platform.py`：平台专用配置分层（空关键字回退平台默认、显式自定义保留、首次启动只写最小覆盖字段、平台默认值不被固化、macOS 数据目录与其他平台基目录解析、`audio_routing` 状态与缓存、看板音频去向文案格式化）。
 

@@ -25,8 +25,6 @@ from .core.platform.factory import create_backend, default_wechat_hotkey
 from .core.rt_output import RealtimeAudioOutput
 from .version import APP_VERSION
 
-# 音频结束/持有者异常断线后，等待实时输出尾音播放完的最长时间（秒）
-AUDIO_DRAIN_TIMEOUT = 1.5
 # WebSocket 未鉴权连接超时与配对失败限流参数
 WS_AUTH_TIMEOUT_SECONDS = 8.0
 WS_AUTH_MAX_FAILURES_PER_CONN = 5
@@ -91,7 +89,10 @@ class VobeServer:
             save_dir=config.BASE_DIR / cfg["audio"].get("save_path", "recordings"),
             logger=logger,
         )
-        self.rt_output = RealtimeAudioOutput(cfg["audio"], logger)
+        self.rt_output = RealtimeAudioOutput(
+            cfg["audio"], logger, on_fatal=self._on_rt_output_fatal_threadsafe
+        )
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._ime_held = False
         self._ime_active_hotkey = ""
         self._ime_owner: int | None = None
@@ -342,14 +343,18 @@ class VobeServer:
                 return
             # 同一连接重复 audio_start：先结束上一轮再分配新的录音编号
             if self._audio_owner == client_key:
-                self._stop_audio_resources()
+                await self._stop_audio_resources()
                 self._release_ime_for(client_key)
             self._audio_owner = client_key
             self._audio_owner_peer = str(self._clients.get(client_key, {}).get("peer", ""))
             self._audio_recording_id += 1
             self._audio_started_at = time.time()
             self.audio.start()
-            self.rt_output.start()
+            try:
+                # 音频设备导入、枚举与打开可能阻塞，放到线程池避免卡住事件循环
+                await asyncio.to_thread(self.rt_output.start)
+            except Exception:
+                self.logger.exception("启动实时音频输出失败")
             self._invalidate_audio_routing()
             self.logger.info(
                 "音频开始: recording_id=%s owner=%s",
@@ -359,6 +364,7 @@ class VobeServer:
                 "type": "audio_started",
                 "recording_id": self._audio_recording_id,
                 "active": True,
+                "rt_output": self.rt_output.status() if hasattr(self.rt_output, "status") else {},
             })
             await self._broadcast_audio_state("started")
         elif mtype == "audio_end":
@@ -399,7 +405,7 @@ class VobeServer:
                 self.audio.stop()
             except Exception:
                 self.logger.exception("停止录音器失败")
-            finish_ok = await self._await_audio_output_finish()
+            finish_result = await self._await_audio_output_finish()
             self._invalidate_audio_routing()
             cleared = False
             if self._audio_owner == client_key:
@@ -410,7 +416,7 @@ class VobeServer:
                 cleared = True
             self.logger.info(
                 "音频结束: recording_id=%s 输出收尾=%s",
-                ended_id, "完成" if finish_ok else "超时强制停止",
+                ended_id, self._finish_result_label(finish_result),
             )
             if not getattr(ws, "closed", False):
                 try:
@@ -418,6 +424,8 @@ class VobeServer:
                         "type": "audio_ended",
                         "recording_id": ended_id,
                         "active": False,
+                        "output_result": finish_result,
+                        "reason": "normal",
                         "audio_state": self._audio_uplink_state(viewer_key=client_key),
                     })
                 except Exception:
@@ -664,6 +672,69 @@ class VobeServer:
     def _authed_count(self) -> int:
         return sum(1 for info in getattr(self, "_clients", {}).values() if info.get("authed"))
 
+    def _on_rt_output_fatal_threadsafe(self, session_id: int, code: str, message: str) -> None:
+        """解码/写入线程触发 fatal 时，安全地调度回 asyncio 事件循环处理。"""
+        loop = getattr(self, "_loop", None)
+        if loop is None or loop.is_closed():
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self._handle_rt_output_fatal(session_id, code, message), loop
+            )
+        except Exception:
+            self.logger.exception("调度实时输出异常处理失败")
+
+    async def _handle_rt_output_fatal(self, session_id: int, code: str, message: str) -> None:
+        """实时输出发生不可恢复错误：结束当前语音会话、释放热键并通知手机端。"""
+        if self._audio_owner is None:
+            return
+        current_session = getattr(self.rt_output, "session_id", None)
+        if current_session is not None and session_id != current_session:
+            return
+        owner_key = self._audio_owner
+        owner_ws = self._ws_conns.get(owner_key)
+        ended_id = self._audio_recording_id
+        self.logger.warning(
+            "实时输出异常，结束语音会话: recording_id=%s code=%s message=%s",
+            ended_id, code, message,
+        )
+        try:
+            self.audio.stop()
+        except Exception:
+            self.logger.exception("停止录音器失败")
+        try:
+            await asyncio.to_thread(self.rt_output.stop)
+        except Exception:
+            self.logger.exception("停止实时音频输出失败")
+        self._invalidate_audio_routing()
+        if self._audio_owner == owner_key:
+            self._audio_owner = None
+            self._audio_owner_peer = ""
+            self._audio_started_at = None
+            self._release_ime_for(owner_key)
+        if owner_ws is not None and not getattr(owner_ws, "closed", False):
+            try:
+                await self._send(owner_ws, {
+                    "type": "rt_output_error",
+                    "code": code,
+                    "message": message,
+                    "recording_id": ended_id,
+                })
+            except Exception:
+                self.logger.debug("发送实时输出异常通知失败（连接可能已关闭）")
+            try:
+                await self._send(owner_ws, {
+                    "type": "audio_ended",
+                    "recording_id": ended_id,
+                    "active": False,
+                    "reason": "rt_error",
+                    "output_result": "error",
+                    "audio_state": self._audio_uplink_state(viewer_key=owner_key),
+                })
+            except Exception:
+                self.logger.debug("发送 audio_ended 失败（连接可能已关闭）")
+        await self._broadcast_audio_state("rt_error")
+
     def _audio_uplink_state(self, viewer_key: int | None = None) -> dict[str, Any]:
         active = self._audio_owner is not None
         owner_ws = self._ws_conns.get(self._audio_owner) if self._audio_owner is not None else None
@@ -696,39 +767,58 @@ class VobeServer:
             except Exception:
                 pass
 
-    def _stop_audio_resources(self) -> None:
+    async def _stop_audio_resources(self) -> None:
         try:
             self.audio.stop()
         except Exception:
             self.logger.exception("停止录音器失败")
-        self._stop_rt_output_only()
+        await self._stop_rt_output_only()
 
-    def _stop_rt_output_only(self) -> None:
+    async def _stop_rt_output_only(self) -> None:
         try:
-            self.rt_output.stop()
+            await asyncio.to_thread(self.rt_output.stop)
         except Exception:
             self.logger.exception("停止实时音频输出失败")
         self._invalidate_audio_routing()
 
-    async def _await_audio_output_finish(
-        self, timeout: float = AUDIO_DRAIN_TIMEOUT
-    ) -> bool:
-        """在线程池里等待实时输出收尾，避免阻塞事件循环；超时则强制停止。"""
+    @staticmethod
+    def _normalize_finish_result(result: Any) -> str:
+        if isinstance(result, str) and result in ("finished", "timeout", "error", "idle"):
+            return result
+        if result is True:
+            return "finished"
+        if result is False:
+            return "timeout"
+        return "finished" if result else "error"
+
+    @staticmethod
+    def _finish_result_label(result: str) -> str:
+        return {
+            "finished": "完成",
+            "timeout": "超时强制停止",
+            "error": "实时输出异常",
+            "idle": "无实时输出会话",
+        }.get(result, result)
+
+    async def _await_audio_output_finish(self) -> str:
+        """在线程池中等待实时输出收尾；收尾超时由 rt_output 按积压动态计算。"""
         loop = asyncio.get_running_loop()
+        max_wait = float(getattr(self.rt_output, "max_drain_timeout", 5.0) or 5.0)
         try:
-            return await asyncio.wait_for(
-                loop.run_in_executor(None, self.rt_output.finish, timeout),
-                timeout=timeout + 2.0,
+            result = await asyncio.wait_for(
+                loop.run_in_executor(None, self.rt_output.finish),
+                timeout=max_wait + 2.0,
             )
+            return self._normalize_finish_result(result)
         except asyncio.TimeoutError:
             self.logger.warning("等待实时音频输出收尾超时，强制停止")
         except Exception as exc:
             self.logger.warning("等待实时音频输出收尾异常，强制停止: %s", exc)
         try:
-            await loop.run_in_executor(None, self._stop_rt_output_only)
+            await asyncio.wait_for(self._stop_rt_output_only(), timeout=3.0)
         except Exception:
             self.logger.exception("强制停止实时音频输出失败")
-        return False
+        return "timeout"
 
     def _release_ime_for(self, client_key: int) -> bool:
         """只释放属于指定连接的语音热键，避免误释放其他会话。"""
@@ -755,14 +845,14 @@ class VobeServer:
             except Exception:
                 self.logger.exception("停止录音器失败")
             if drain:
-                finish_ok = await self._await_audio_output_finish()
+                finish_result = await self._await_audio_output_finish()
                 self._invalidate_audio_routing()
                 self.logger.info(
                     "音频持有连接断开(%s)，等待输出收尾(%s): recording_id=%s",
-                    reason, "完成" if finish_ok else "超时强制停止", ended_id,
+                    reason, self._finish_result_label(finish_result), ended_id,
                 )
             else:
-                self._stop_rt_output_only()
+                await self._stop_rt_output_only()
                 self.logger.info(
                     "音频持有连接断开(%s)，已强制停止输出: recording_id=%s",
                     reason, ended_id,
@@ -1217,12 +1307,13 @@ class VobeServer:
         return app
 
     async def _on_startup(self, app: web.Application) -> None:
+        self._loop = asyncio.get_running_loop()
         self._discovery.start()
 
     async def _on_cleanup(self, app: web.Application) -> None:
         self._discovery.stop()
         self._ime_release_safely()
-        self._stop_audio_resources()
+        await self._stop_audio_resources()
         self._restore_default_input()
 
     async def index_handler(self, request: web.Request) -> web.Response:

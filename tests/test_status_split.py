@@ -254,6 +254,16 @@ class DashboardDiagnosticsTests(unittest.TestCase):
         by_id = {item["id"]: item for item in d._build_diagnostics()}
         self.assertEqual(by_id["cert"]["state"], "error")
 
+        d.status["audio"]["rt_output"] = {
+            "enabled": True, "state": "error", "running": False,
+            "error_code": "rt_overflow", "error": "实时输出缓冲溢出",
+            "queued_ms": 320,
+        }
+        by_id = {item["id"]: item for item in d._build_diagnostics()}
+        self.assertEqual(by_id["rt_output"]["state"], "error")
+        self.assertIn("rt_overflow", by_id["rt_output"]["detail"])
+        self.assertIn("缓冲溢出", by_id["rt_output"]["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -121,7 +121,7 @@ class RealtimeOutputIncrementalTests(unittest.TestCase):
         th.start()
 
         ok = out.finish(timeout=3.0)
-        self.assertTrue(ok, "finish 应在超时前完成收尾")
+        self.assertEqual(ok, "finished", "finish 应在超时前完成收尾")
         self.assertFalse(th.is_alive())
         self.assertEqual(stream.stop_count, 1)
         self.assertEqual(stream.close_count, 1)
@@ -156,7 +156,7 @@ class RealtimeOutputIncrementalTests(unittest.TestCase):
         out._thread = th
         th.start()
         ok = out.finish(timeout=0.05)
-        self.assertFalse(ok, "解码线程未退出时应返回收尾超时")
+        self.assertEqual(ok, "timeout", "解码线程未退出时应返回收尾超时")
         self.assertEqual(stream.stop_count, 1)
         self.assertEqual(stream.close_count, 1)
         self.assertFalse(out.status()["running"])

@@ -81,6 +81,11 @@
   const WHEEL_MIN_INTERVAL_MS = 16;
   const WS_BUFFER_HIGH = 1024;
   const QUEUE_RETRY_MS = 24;
+  // 音频上行背压：分片串行发送，WebSocket 发送缓冲区过高时等待回落，避免延迟无限累积
+  const AUDIO_WS_BUFFER_HIGH = 256 * 1024;
+  const AUDIO_PENDING_HIGH = 512 * 1024;
+  const AUDIO_SEND_WAIT_TIMEOUT_MS = 8000;
+  const AUDIO_STOP_CHAIN_TIMEOUT_MS = 4000;
 
   function setStatus(state, text) {
     statusDot.className = `dot ${state}`;
@@ -236,6 +241,10 @@
     micBtn.classList.remove('recording');
     if (session) {
       session.active = false;
+      session.abortSending = true;
+      session.pendingChunks = 0;
+      session.pendingBytes = 0;
+      clearSessionDrainTimer(session);
       if (session.resolveStop) session.resolveStop();
       const rec = session.recorder;
       if (rec) {
@@ -311,9 +320,13 @@
     drawerMicSwitch.textContent = sw.switched ? '已切到虚拟声卡' : (sw.enabled ? '跟随连接切换' : '未启用');
     const rt = (st.audio || {}).rt_output || {};
     if (rt.running) drawerRtOutput.textContent = '输出中';
-    else if (rt.error) drawerRtOutput.textContent = '不可用';
-    else drawerRtOutput.textContent = rt.enabled === false ? '未启用' : '待机';
-    drawerRtOutput.title = rt.error || rt.device || '';
+    else if (rt.error) drawerRtOutput.textContent = '输出异常';
+    else if (rt.enabled === false) drawerRtOutput.textContent = '未启用';
+    else drawerRtOutput.textContent = '待机';
+    const rtDetail = rt.error
+      ? `${rt.error_code ? '[' + rt.error_code + '] ' : ''}${rt.error}`
+      : (rt.state ? `状态=${rt.state} 缓冲≈${Number(rt.queued_ms || 0)}ms` : '');
+    drawerRtOutput.title = [rtDetail, rt.device || ''].filter(Boolean).join(' · ');
     // 用 /api/status 校准音频上行状态，防止推送消息丢失或刷新后界面残留“录音中”
     const uplink = st.audio_uplink || null;
     if (uplink) {
@@ -400,10 +413,30 @@
       }
       if (msg.type === 'audio_started') {
         if (recording && msg.recording_id) currentRecordingId = Number(msg.recording_id);
+        const rt = msg.rt_output || {};
+        if (rt.error) {
+          audioInfo.textContent = '实时输出不可用：' + rt.error;
+        }
         updateMicButton();
       }
       if (msg.type === 'audio_ended') {
+        if (msg.reason !== 'rt_error') {
+          if (msg.output_result === 'timeout') {
+            audioInfo.textContent = '实时输出收尾超时，尾音可能未完整播放';
+          } else if (msg.output_result === 'error') {
+            audioInfo.textContent = '实时输出异常，部分语音可能未播放';
+          }
+        }
         applyAudioState(msg.audio_state || { active: false, recording_id: 0, owner: false });
+      }
+      if (msg.type === 'rt_output_error') {
+        const text = msg.message || '实时输出异常，已结束本次语音输入';
+        forceStopLocalRecording();
+        localAudioEndPending = false;
+        currentRecordingId = 0;
+        audioInfo.textContent = text;
+        setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
+        updateMicButton();
       }
       if (msg.type === 'audio_state') {
         applyAudioState(msg);
@@ -760,19 +793,98 @@
       active: true,
       stopping: false,
       captureDone: false,
+      pendingChunks: 0,
+      pendingBytes: 0,
+      abortSending: false,
+      drainTimer: null,
+      sendError: '',
+      finalMessage: '',
       stoppedPromise,
       resolveStop,
     };
   }
 
+  function clearSessionDrainTimer(session) {
+    if (session && session.drainTimer) {
+      clearTimeout(session.drainTimer);
+      session.drainTimer = null;
+    }
+  }
+
+  function waitForAudioSendSlot(session, timeoutMs) {
+    return new Promise((resolve) => {
+      const deadline = nowMs() + timeoutMs;
+      const check = () => {
+        session.drainTimer = null;
+        if (!session.active || session.abortSending) return resolve(false);
+        if (!ws || ws.readyState !== WebSocket.OPEN || !authed) return resolve(false);
+        if (ws.bufferedAmount <= AUDIO_WS_BUFFER_HIGH) return resolve(true);
+        if (nowMs() >= deadline) return resolve(false);
+        session.drainTimer = setTimeout(check, 30);
+      };
+      check();
+    });
+  }
+
+  function waitWithTimeout(promise, timeoutMs, timeoutValue) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve(timeoutValue);
+      }, timeoutMs);
+      promise.then((value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      }, () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(timeoutValue);
+      });
+    });
+  }
+
   function enqueueAudioChunk(session, blob) {
     if (!session || !session.active || !blob || !blob.size) return;
+    session.pendingChunks += 1;
+    session.pendingBytes += blob.size;
+    if (session.pendingBytes > AUDIO_PENDING_HIGH && !session.abortSending) {
+      // 压缩流分片不能静默丢弃，否则服务端 demuxer 会损坏；超限时明确结束本次收音
+      session.abortSending = true;
+      session.pendingChunks = Math.max(0, session.pendingChunks - 1);
+      session.pendingBytes = Math.max(0, session.pendingBytes - blob.size);
+      session.sendError = '网络拥塞，已结束本次语音输入';
+      clearSessionDrainTimer(session);
+      if (recording) {
+        stopRecording(session.sendError);
+      } else if (finalizingSession === session) {
+        session.finalMessage = session.finalMessage || session.sendError;
+      }
+      return;
+    }
     // 串行读取并发送：保证分片顺序，且只有 arrayBuffer 读取与 ws.send 都完成后才进入下一片
     session.chain = session.chain.then(async () => {
-      if (!session.active) return;
       try {
+        if (!session.active || session.abortSending) return;
         const buf = await blob.arrayBuffer();
-        if (!session.active) return;
+        if (!session.active || session.abortSending) return;
+        const slotReady = await waitForAudioSendSlot(session, AUDIO_SEND_WAIT_TIMEOUT_MS);
+        if (!slotReady) {
+          if (session.active && !session.abortSending) {
+            session.abortSending = true;
+            session.sendError = '网络异常，音频分片发送中断';
+            if (recording) {
+              stopRecording(session.sendError);
+            } else {
+              audioInfo.textContent = session.sendError;
+            }
+          }
+          return;
+        }
         if (ws && ws.readyState === WebSocket.OPEN && authed) {
           ws.send(buf);
           framesReceived += 1;
@@ -780,7 +892,14 @@
           updateAudioStats();
         }
       } catch (err) {
-        if (session.active) audioInfo.textContent = '音频分片发送失败';
+        if (session.active) {
+          session.abortSending = true;
+          session.sendError = '音频分片发送失败';
+          audioInfo.textContent = session.sendError;
+        }
+      } finally {
+        session.pendingChunks = Math.max(0, session.pendingChunks - 1);
+        session.pendingBytes = Math.max(0, session.pendingBytes - blob.size);
       }
     });
   }
@@ -868,7 +987,7 @@
     setStatus('amber', '录音推流中');
   }
 
-  function stopRecording() {
+  function stopRecording(reasonMessage) {
     if (!recording) {
       if (starting) updateMicButton();
       return;
@@ -893,6 +1012,7 @@
     }
     finalizingSession = session;
     session.stopping = true;
+    if (reasonMessage) session.finalMessage = reasonMessage;
     updateMicButton();
     const recorder = session.recorder;
     if (recorder && recorder.state !== 'inactive') {
@@ -909,8 +1029,16 @@
     // 兜底超时：避免异常环境下 onstop 不触发导致麦克风/热键无法收尾
     const stopTimeout = new Promise((resolve) => { setTimeout(resolve, 1500); });
     Promise.race([session.stoppedPromise, stopTimeout])
-      .then(() => session.chain)
-      .then(() => {
+      .then(() => waitWithTimeout(
+        session.chain, AUDIO_STOP_CHAIN_TIMEOUT_MS, '__chain_timeout__'
+      ))
+      .then((chainResult) => {
+        const chainTimedOut = chainResult === '__chain_timeout__';
+        if (chainTimedOut) {
+          session.abortSending = true;
+          clearSessionDrainTimer(session);
+          session.sendError = session.sendError || '网络异常，已结束本次语音输入';
+        }
         // 所有分片按顺序发送完毕后，才发送音频结束与热键结束标记
         const wasActive = session.active;
         releaseStream(session.stream);
@@ -924,11 +1052,14 @@
           localAudioEndPending = false;
         }
         session.active = false;
+        clearSessionDrainTimer(session);
         if (finalizingSession === session) {
           finalizingSession = null;
           updateMicButton();
           setStatus(authed ? 'green' : 'red', authed ? '已连接' : '已断开');
         }
+        const notice = session.sendError || session.finalMessage;
+        if (notice) audioInfo.textContent = notice;
         updateAudioStats();
       })
       .catch(() => {
@@ -937,6 +1068,8 @@
         if (audioSession === session) audioSession = null;
         if (mediaRecorder === recorder) mediaRecorder = null;
         session.active = false;
+        session.abortSending = true;
+        clearSessionDrainTimer(session);
         if (finalizingSession === session) {
           finalizingSession = null;
           updateMicButton();

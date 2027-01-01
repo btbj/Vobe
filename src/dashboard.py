@@ -1636,8 +1636,18 @@ class VobeDashboard:
             rt_state, rt_value = "ok", str(rt.get("device"))
         else:
             rt_state, rt_value = "warn", "部分缺失"
-        add("rt_output", "实时输出", rt_state, rt_value,
-            "解码后写入虚拟声卡播放端；灰态为已关闭，黄态部分缺失，红态解码器或输出设备不可用，联动本地驱动卡片核对。",
+        rt_error = str(rt.get("error") or "").strip()
+        rt_code = str(rt.get("error_code") or "").strip()
+        rt_phase = str(rt.get("state") or "unknown")
+        rt_queued_ms = int(rt.get("queued_ms") or 0)
+        if rt_error:
+            rt_detail = f"实时输出异常{f'（{rt_code}）' if rt_code else ''}：{rt_error}；异常会结束当前语音会话并释放热键。"
+        else:
+            rt_detail = (
+                "解码后写入虚拟声卡播放端；灰态为已关闭，黄态部分缺失，红态解码器或输出设备不可用。"
+                f" 当前状态：{rt_phase}，缓冲约 {rt_queued_ms} ms；联动本地驱动卡片核对。"
+            )
+        add("rt_output", "实时输出", rt_state, rt_value, rt_detail,
             ["windows", "macos", "linux"], "speaker")
 
         save_enabled = bool(audio.get("save_enabled"))

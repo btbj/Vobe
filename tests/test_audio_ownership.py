@@ -57,6 +57,7 @@ class FakeRt:
         self.finish_gate: threading.Event | None = None
         self.finish_started = threading.Event()
         self.events: list[str] = []
+        self.session_id = 0
 
     def start(self):
         self.start_count += 1
@@ -384,6 +385,76 @@ class AudioOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["recording_id"], 0)
         self.assertFalse(state["owner_connected"])
         self.assertFalse(s._audio_uplink_state(viewer_key=123)["owner"])
+
+    async def test_audio_start_offloads_blocking_rt_start_from_event_loop(self):
+        s = make_server()
+        ws, key = add_conn(s, "owner")
+        session = authed_session(s)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_start():
+            entered.set()
+            release.wait(2.0)
+
+        s.rt_output.start = slow_start  # type: ignore[method-assign]
+        task = asyncio.create_task(send(s, ws, key, session, {"type": "audio_start"}))
+        self.assertTrue(await asyncio.to_thread(entered.wait, 1.0), "start 应在工作线程中执行")
+        # start 被阻塞期间事件循环仍可调度其他协程
+        await asyncio.wait_for(asyncio.sleep(0.05), timeout=0.5)
+        self.assertFalse(task.done())
+        release.set()
+        await asyncio.wait_for(task, timeout=1.5)
+        self.assertEqual(ws.last("audio_started")["recording_id"], 1)
+
+    async def test_rt_output_fatal_ends_session_releases_hotkey_and_notifies_owner(self):
+        s = make_server()
+        ws, key = add_conn(s, "owner")
+        other_ws, _other_key = add_conn(s, "other")
+        session = authed_session(s)
+        s.rt_output.session_id = 9
+        await send(s, ws, key, session, {"type": "ime_voice_start", "label": "语音热键"})
+        await send(s, ws, key, session, {"type": "audio_start"})
+        self.assertEqual(s._audio_owner, key)
+        self.assertTrue(s._ime_held)
+
+        await s._handle_rt_output_fatal(9, "rt_overflow", "实时输出缓冲溢出")
+
+        err = ws.last("rt_output_error")
+        self.assertEqual(err["code"], "rt_overflow")
+        self.assertIn("缓冲溢出", err["message"])
+        ended = ws.last("audio_ended")
+        self.assertEqual(ended["reason"], "rt_error")
+        self.assertEqual(ended["output_result"], "error")
+        self.assertFalse(ended["active"])
+        self.assertIsNone(s._audio_owner)
+        self.assertIsNone(s._ime_owner)
+        self.assertFalse(s._ime_held)
+        self.assertEqual(s.backend.released, ["ctrl+win"])
+        self.assertEqual(s.audio.stop_count, 1)
+        self.assertEqual(s.rt_output.stop_count, 1)
+        self.assertFalse(s._audio_uplink_state()["active"])
+        # 其他连接收到非活跃状态广播
+        state = other_ws.last("audio_state")
+        self.assertFalse(state["active"])
+        self.assertEqual(state["event"], "rt_error")
+
+        # 旧会话编号的迟到回调不得影响当前状态
+        s.rt_output.session_id = 10
+        s._audio_owner = key
+        await s._handle_rt_output_fatal(9, "rt_decode_error", "stale")
+        self.assertEqual(s._audio_owner, key)
+
+    async def test_audio_end_reports_timeout_finish_result(self):
+        s = make_server()
+        ws, key = add_conn(s, "owner")
+        session = authed_session(s)
+        s.rt_output.finish_result = "timeout"
+        await send(s, ws, key, session, {"type": "audio_start"})
+        await send(s, ws, key, session, {"type": "audio_end", "recording_id": 1})
+        ended = ws.last("audio_ended")
+        self.assertEqual(ended["output_result"], "timeout")
+        self.assertIsNone(s._audio_owner)
 
 
 if __name__ == "__main__":
