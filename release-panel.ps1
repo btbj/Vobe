@@ -251,7 +251,13 @@ function Write-JobRow($spec, $job, [datetime]$now, [int]$spinTick) {
         $dur = if ($null -ne $durSec) { Format-Duration $durSec } else { "--:--" }
         if ($st -eq "completed") {
             switch ($con) {
-                "success"   { $badge = " OK "; $badgeColor = "Green";  $detail = "完成"; $detailColor = "Gray" }
+                "success"   {
+                    $badge = " OK "; $badgeColor = "Green"; $detail = "完成"; $detailColor = "Gray"
+                    if ($job.name -eq "mirror to gitee") {
+                        $skippedSteps = @($job.steps | Where-Object { $_.conclusion -eq "skipped" }).Count
+                        if ($skippedSteps -gt 0) { $detail = "完成（未配置 GITEE_TOKEN，码云同步步骤已跳过）"; $detailColor = "DarkGray" }
+                    }
+                }
                 "failure"   { $badge = "FAIL"; $badgeColor = "Red";    $detail = "失败"; $detailColor = "Red" }
                 "cancelled" { $badge = "CANC"; $badgeColor = "Yellow"; $detail = "已取消"; $detailColor = "Yellow" }
                 "skipped"   {
@@ -313,8 +319,8 @@ function Write-ReleaseAssets($rel) {
     }
     Write-Host ("  GitHub Release: {0}   发布: {1}" -f $rel.tag_name, $rel.published_at) -ForegroundColor Green
     foreach ($a in @($rel.assets)) {
-        $mb = [math]::Round(($a.size / 1MB), 2)
-        Write-Host ("    - {0,-30} {1,8} MB" -f $a.name, $mb) -ForegroundColor Gray
+        $sizeText = if ($a.size -ge 1MB) { "{0,8:N2} MB" -f ($a.size / 1MB) } else { "{0,8:N0} B " -f $a.size }
+        Write-Host ("    - {0,-30} {1}" -f $a.name, $sizeText) -ForegroundColor Gray
     }
     if ($rel.html_url) { Write-Host ("  下载页: {0}" -f $rel.html_url) -ForegroundColor Cyan }
 }
