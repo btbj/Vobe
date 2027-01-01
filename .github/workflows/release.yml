@@ -18,10 +18,6 @@ on:
         description: '发布为预发版（不设为最新正式版）'
         type: boolean
         default: false
-      mirror_only:
-        description: '仅将已有 GitHub Release 同步到码云（不重新构建，需填写 version）'
-        type: boolean
-        default: false
   repository_dispatch:
     types: [vobe-release]
 
@@ -86,7 +82,6 @@ jobs:
   test:
     name: test (gate)
     needs: prepare
-    if: ${{ !inputs.mirror_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -114,7 +109,6 @@ jobs:
   build:
     name: build ${{ matrix.name }}
     needs: [prepare, test]
-    if: ${{ !inputs.mirror_only }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -229,7 +223,6 @@ jobs:
   release:
     name: publish GitHub Release
     needs: [prepare, build]
-    if: ${{ !inputs.mirror_only }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -306,95 +299,10 @@ jobs:
             echo "src/version.py 已是 v${VERSION}，无需回写"
           fi
 
-  # ---------- 5. 码云镜像（失败会在流水线中显式报警，不静默跳过） ----------
-  mirror:
-    name: mirror to gitee
-    needs: [prepare, release]
-    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && (inputs.mirror_only || needs.release.result == 'success') }}
-    runs-on: ubuntu-latest
-    env:
-      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-      VERSION: ${{ needs.prepare.outputs.version }}
-      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-    steps:
-      - name: Skipped (no token)
-        if: env.GITEE_TOKEN == ''
-        run: echo "::notice::未配置 GITEE_TOKEN，跳过码云镜像同步"
-
-      - uses: actions/checkout@v4
-        if: env.GITEE_TOKEN != ''
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - uses: actions/download-artifact@v4
-        if: env.GITEE_TOKEN != '' && !inputs.mirror_only
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Download existing GitHub Release assets
-        if: env.GITEE_TOKEN != '' && inputs.mirror_only
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets
-          gh release download "v${VERSION}" --repo "${{ github.repository }}" --dir release-assets --clobber
-          ls -lh release-assets
-
-      - name: Push tag and sync release to Gitee
-        if: env.GITEE_TOKEN != ''
-        run: |
-          set -uo pipefail
-          TAG="v${VERSION}"
-          git push "https://oauth2:${GITEE_TOKEN}@gitee.com/btbj/vobe.git" \
-            "refs/tags/${TAG}:refs/tags/${TAG}" \
-            || echo "::warning::tag 同步到码云失败（可能已存在或无权限）"
-          API="https://gitee.com/api/v5/repos/btbj/vobe/releases"
-          BODY="VOBE ${TAG} 三端安装包（同步自 GitHub Release）。校验和与详细说明见附件及 GitHub Releases。"
-          RESP=$(curl -sS -X POST "$API" \
-            --data-urlencode "access_token=${GITEE_TOKEN}" \
-            --data-urlencode "tag_name=${TAG}" \
-            --data-urlencode "target_commitish=main" \
-            --data-urlencode "name=VOBE ${TAG}" \
-            --data-urlencode "body=${BODY}" \
-            --data-urlencode "prerelease=${PRERELEASE}" || true)
-          echo "Gitee create release: $(echo "$RESP" | head -c 500)"
-          RID=$(echo "$RESP" | python3 -c "import sys,json; print(json.load(sys.stdin).get('id',''))" 2>/dev/null || true)
-          if [ -z "$RID" ]; then
-            # 兼容 Release 已存在的情况：按 tag 查询后复用其 id，避免重复创建
-            EXIST=$(curl -sS "${API}/tags/${TAG}?access_token=${GITEE_TOKEN}" || true)
-            echo "Gitee existing release: $(echo "$EXIST" | head -c 500)"
-            RID=$(echo "$EXIST" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || true)
-          fi
-          if [ -z "$RID" ]; then
-            echo "::error::码云创建 Release 失败：$(echo "$RESP" | head -c 500)"
-            exit 1
-          fi
-          FAILED=0
-          for f in release-assets/VOBE-* release-assets/SHA256SUMS.txt; do
-            [ -f "$f" ] || continue
-            echo "上传 $(basename "$f")"
-            UP=$(curl -sS -X POST "${API}/${RID}/attach_files" \
-              -F "access_token=${GITEE_TOKEN}" \
-              -F "file=@${f}" || true)
-            echo "  $(echo "$UP" | head -c 300)"
-            if ! echo "$UP" | python3 -c "import sys,json; d=json.load(sys.stdin); sys.exit(0 if isinstance(d,dict) and d.get('id') else 1)" 2>/dev/null; then
-              echo "::error::上传 $(basename "$f") 到码云 Release 失败"
-              FAILED=1
-            fi
-          done
-          if [ "$FAILED" -ne 0 ]; then
-            echo "::error::码云 Release 附件同步未全部成功（Release id=${RID}）"
-            exit 1
-          fi
-          echo "::notice::码云 Release ${TAG} 已同步：id=${RID}"
-
   # ---------- 6. 汇总 ----------
   summary:
     name: summary
-    needs: [prepare, release, mirror]
+    needs: [prepare, release]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -405,7 +313,6 @@ jobs:
             echo "| --- | --- |"
             echo "| 版本解析 prepare | ${{ needs.prepare.result }} |"
             echo "| GitHub Release | ${{ needs.release.result }} |"
-            echo "| 码云镜像 mirror | ${{ needs.mirror.result }} |"
             echo ""
             echo "下载页：https://github.com/btbj/Vobe/releases/tag/v${{ needs.prepare.outputs.version }}"
           } >> "$GITHUB_STEP_SUMMARY"

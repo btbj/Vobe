@@ -10,8 +10,8 @@
     4. 写入 src/version.py -> 提交 -> 打 tag v<version>
     5. 推送到 GitHub（github）与码云（origin）两个远程
     6. GitHub Actions 的 release.yml 自动构建 Windows / Linux / macOS(arm64+x64)
-       并发布 GitHub Release（码云镜像为可选步骤）
-    7. 可选 -Watch：轮询 GitHub Release 直到发布完成（最多 20 分钟）
+       并发布 GitHub Release（三端产物仅托管在 GitHub Release，不再镜像附件到码云）
+    7. 默认推送成功后立即退出并输出 Actions 进度链接，不阻塞等待；需要终端轮询时再显式加 -Watch
 
   注意：版本提交信息不能带 [skip ci]。GitHub 会读取 push 携带提交信息里的
   skip 指令来跳过所有 push 触发的工作流（包括 tag 推送），会导致 release.yml
@@ -27,7 +27,7 @@
   只做检查并打印将要执行的步骤，不修改文件、不提交、不推送。
 
 .PARAMETER Watch
-  推送后轮询 GitHub Release，直到三端产物出现或超时（20 分钟）。
+  推送后轮询 GitHub Release，直到三端产物出现或超时（20 分钟）；默认不等待，直接返回 Actions 链接。
 
 .PARAMETER Status
   只查询最近一次 GitHub Release 与最近一次 release 流水线运行结果。
@@ -91,6 +91,28 @@ function Get-VobePython {
         } catch { }
     }
     return $null
+}
+
+function Get-GitHubProxy {
+    # 优先显式环境变量；否则探测本机常用代理端口，代理可用时用于 GitHub 推送，避免直连卡住。
+    $candidates = @()
+    foreach ($name in @("VOBE_GITHUB_PROXY", "HTTPS_PROXY", "https_proxy")) {
+        $val = [Environment]::GetEnvironmentVariable($name)
+        if ($val) { $candidates += $val }
+    }
+    $candidates += "http://127.0.0.1:10808"
+    foreach ($p in $candidates) {
+        try {
+            $u = [Uri]$p
+            $client = New-Object System.Net.Sockets.TcpClient
+            $iar = $client.BeginConnect($u.Host, $u.Port, $null, $null)
+            $ok = $iar.AsyncWaitHandle.WaitOne(300)
+            $connected = $ok -and $client.Connected
+            $client.Close()
+            if ($connected) { return $p }
+        } catch { }
+    }
+    return ""
 }
 
 # ---------------- GitHub 凭据 ----------------
@@ -238,17 +260,25 @@ Write-Step "推送到码云（$RemoteGitee）"
 $giteeMainOk = ($LASTEXITCODE -eq 0)
 & $git push $RemoteGitee "refs/tags/$tag" 2>&1 | ForEach-Object { Write-Host "    $_" }
 $giteeTagOk = ($LASTEXITCODE -eq 0)
-if ($giteeMainOk -and $giteeTagOk) { Write-Ok "码云已同步 main 与 $tag" } else { Write-Warn "码云推送部分失败，稍后由流水线 mirror 步骤重试" }
+if ($giteeMainOk -and $giteeTagOk) { Write-Ok "码云代码仓库已同步 main 与 $tag（三端安装包仅发布到 GitHub Release）" } else { Write-Warn "码云代码同步部分失败（不影响 GitHub 构建与发布）；稍后可执行：git push $RemoteGitee main; git push $RemoteGitee refs/tags/$tag" }
 
-Write-Step "推送到 GitHub（$RemoteGithub，直连）"
-& $git -c http.https://github.com.proxy= push $RemoteGithub main 2>&1 | ForEach-Object { Write-Host "    $_" }
+Write-Step "推送到 GitHub（$RemoteGithub）"
+$ghProxy = Get-GitHubProxy
+$ghGitArgs = @("-c", "http.https://github.com.proxy=$ghProxy")
+if ($ghProxy) {
+    $ghGitArgs += @("-c", "http.proxy=$ghProxy")
+    Write-Ok "检测到可用代理 $ghProxy，通过代理推送 GitHub"
+} else {
+    Write-Host "    未检测到本机代理，尝试直连 GitHub"
+}
+& $git @ghGitArgs push $RemoteGithub main 2>&1 | ForEach-Object { Write-Host "    $_" }
 $githubMainOk = ($LASTEXITCODE -eq 0)
-& $git -c http.https://github.com.proxy= push $RemoteGithub "refs/tags/$tag" 2>&1 | ForEach-Object { Write-Host "    $_" }
+& $git @ghGitArgs push $RemoteGithub "refs/tags/$tag" 2>&1 | ForEach-Object { Write-Host "    $_" }
 $githubTagOk = ($LASTEXITCODE -eq 0)
 
 if (-not $githubTagOk) {
     Write-Warn "tag $tag 未推送到 GitHub，云端流水线不会启动。"
-    Write-Host "    可重试：git -c http.https://github.com.proxy= push $RemoteGithub refs/tags/$tag"
+    Write-Host "    可重试：git $($ghGitArgs -join ' ') push $RemoteGithub refs/tags/$tag"
     exit 2
 }
 Write-Ok "GitHub 已收到 $tag，release.yml 已触发"
@@ -278,5 +308,8 @@ if ($Watch) {
 
 Write-Host ""
 Write-Host "三端发版已提交：$tag" -ForegroundColor Green
-Write-Host "  流水线进度：$actionsUrl"
-Write-Host "  发布下载页：$releaseUrl"
+Write-Host "  流水线进度（自行打开查看，无需等待）：$actionsUrl"
+Write-Host "  发布下载页（构建完成后可用）：$releaseUrl"
+if (-not $Watch) {
+    Write-Host "  提示：本脚本默认不等待构建完成；如需在终端轮询可加 -Watch，查看最近状态可用 -Status。" -ForegroundColor DarkGray
+}

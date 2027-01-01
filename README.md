@@ -432,7 +432,7 @@ python -m unittest tests.test_platform tests.test_driver_check -v
 
 ## 13. 三端发版（CI/CD）
 
-- **语音口令**：对助手说「三端发版」（默认补丁号 +1 正式发布）；「三端发版 1.5.0」指定版本；「三端预发版」发 Pre-release；「三端发版状态」查询最新 Release 与流水线。
+- **语音口令**：对助手说「三端发版」（默认补丁号 +1 正式发布）；「三端发版 1.5.0」指定版本；「三端预发版」发 Pre-release；「三端发版状态」查询最新 Release 与流水线。发版提交后助手立即返回 GitHub Actions 进度链接，可自行查看进度。
 - **执行入口（方案 A）**：助手在仓库根目录运行 `release.ps1`：
 
   ```powershell
@@ -440,14 +440,15 @@ python -m unittest tests.test_platform tests.test_driver_check -v
   .\release.ps1 -Version 1.5.0     # 指定版本
   .\release.ps1 -Prerelease        # 预发版
   .\release.ps1 -DryRun            # 只检查，不改文件不推送
-  .\release.ps1 -Watch             # 推送后轮询 GitHub Release，直到三端产物出现（最多 20 分钟）
+  .\release.ps1 -Watch             # 可选：推送后在终端轮询 GitHub Release 直到完成（默认不等待）
   .\release.ps1 -Status            # 查询最近发布状态（未设 token 时自动读取本机 git 已保存的 GitHub 凭据）
   ```
 
 - 注意：版本提交信息**不能带 `[skip ci]`**，否则 GitHub 会连带跳过 tag 推送导致发布流水线不启动；`build.yml` 已用 `paths-ignore: ['src/version.py']` 忽略纯版本提交。
-- 发版后用 `-Watch` 等待完成，或打开 Actions 页面查看进度：`https://github.com/btbj/Vobe/actions/workflows/release.yml`。
+- **默认不等待构建完成**：`release.ps1` 推送版本提交与 tag 后立即退出，并打印本次 GitHub Actions 进度页与 Release 下载页；直接打开 `https://github.com/btbj/Vobe/actions/workflows/release.yml` 即可自行查看实时进度，无需在本对话里等发版流程跑完。需要终端等待时才显式加 `-Watch`。
 
-- **发布流水线** `.github/workflows/release.yml`：`prepare`（解析版本）→ `test`（全量单测 + 无头 selftest 门禁）→ `build`（Windows x64 / Linux x64 / macOS arm64 / macOS x64 四目标，产物附 `build-info.json`）→ `release`（生成 `SHA256SUMS.txt`，发布 GitHub Release，回写版本号到 main）→ `mirror`（可选：配置 `GITEE_TOKEN` 后同步码云 Release）→ `summary`。
+- **发布流水线** `.github/workflows/release.yml`：`prepare`（解析版本）→ `test`（全量单测 + 无头 selftest 门禁）→ `build`（Windows x64 / Linux x64 / macOS arm64 / macOS x64 四目标，产物附 `build-info.json`）→ `release`（生成 `SHA256SUMS.txt`，发布 GitHub Release，回写版本号到 main）→ `summary`。
+- **产物下载与码云关系**：三端安装包与 `SHA256SUMS.txt` 只发布在 GitHub Release，不再镜像附件到码云（码云附件上传很慢）；`release.ps1` 仍会把 `main` 与版本 tag 同步到码云作为代码镜像。
 - **日常 CI** `.github/workflows/build.yml`：push main / PR 时跑语法检查、全量单测与 xvfb 无头自检。
 - **版本号**：单一来源 `src/version.py` 的 `APP_VERSION`，看板顶栏与 `/api/status` 的 `version` 字段读取同一值，由 `tools/set_version.py <x.y.z>` 改写。
 - 方案细节见 `C:\Dev\Vobe\VOBE-CICD方案.md`。
