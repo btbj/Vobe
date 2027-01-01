@@ -135,3 +135,22 @@ python -m unittest tests.test_platform tests.test_driver_check -v
 ```
 
 自检脚本会启动本地服务模拟客户端，验证鉴权、状态接口和音频二进制帧接收；`tests/test_platform.py` 覆盖平台工厂选择、组合键解析、macOS / Linux 键表、`pactl` 解析、默认麦克风切换 mock 与看板热键校验；`tests/test_driver_check.py` 覆盖各平台驱动就绪/部分匹配/未安装状态与卸载引导。
+
+## 三端发版（CI/CD）
+
+- **语音口令**：对助手说「三端发版」（默认补丁号 +1 正式发布）；「三端发版 1.5.0」指定版本；「三端预发版」发 Pre-release；「三端发版状态」查询最新 Release 与流水线。
+- **执行入口（方案 A）**：助手在本目录运行 `release.ps1`，等价于手动执行：
+
+  ```powershell
+  .\release.ps1                    # 补丁号 +1 正式发布
+  .\release.ps1 -Version 1.5.0     # 指定版本
+  .\release.ps1 -Prerelease        # 预发版
+  .\release.ps1 -DryRun            # 只检查，不改文件不推送
+  .\release.ps1 -Watch             # 推送后等待 GitHub Release 发布完成
+  .\release.ps1 -Status            # 查询最近发布状态
+  ```
+
+- **流水线**：`.github/workflows/release.yml` —— `prepare`（解析版本）→ `test`（全量单测 + 无头 selftest）→ `build`（矩阵：Windows x64 / Linux x64 / macOS arm64 / macOS x64，产物附 `build-info.json`）→ `release`（生成 `SHA256SUMS.txt` 并发布 GitHub Release，回写版本号到 main）→ `mirror`（可选：配置 `GITEE_TOKEN` 后同步码云 Release）→ `summary`。
+- **日常 CI**：`.github/workflows/build.yml` 只在 push main / PR 时跑语法检查、全量单测与无头自检，不再打包。
+- **版本号**：单一来源 `src/version.py` 的 `APP_VERSION`，看板顶栏与 `/api/status` 的 `version` 字段读取同一值，由 `tools/set_version.py <x.y.z>` 改写。
+- 方案细节见 `C:\Dev\Vobe\VOBE-CICD方案.md`。

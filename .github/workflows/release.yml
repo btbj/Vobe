@@ -1,0 +1,376 @@
+name: release
+
+# 触发入口（四选一，行为一致）：
+#   1) 语音口令「三端发版」→ 本地 release.ps1 打 tag 推送（或 repository_dispatch）
+#   2) 手动 workflow_dispatch（可指定版本号 / 预发版）
+#   3) git push tag v*
+#   4) repository_dispatch event_type=vobe-release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号，如 1.5.0（留空则按 tag 或自动补丁号 +1）'
+        required: false
+        default: ''
+      prerelease:
+        description: '发布为预发版（不设为最新正式版）'
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [vobe-release]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vobe-release
+  cancel-in-progress: false
+
+jobs:
+  # ---------- 1. 解析版本号 ----------
+  prepare:
+    name: prepare version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        name: Resolve version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+          PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
+          PAYLOAD_PRERELEASE: ${{ github.event.client_payload.prerelease }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          V="$PAYLOAD_VERSION"
+          [ -z "$V" ] && V="$INPUT_VERSION"
+          if [ -z "$V" ] && [ "$REF_TYPE" = "tag" ]; then V="${REF_NAME#v}"; fi
+          if [ -z "$V" ]; then
+            CUR=$(grep -oE 'APP_VERSION[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' src/version.py | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+            V=$(awk -F. '{printf "%d.%d.%d", $1,$2,$3+1}' <<< "$CUR")
+          fi
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::非法版本号: $V（需为 x.y.z）"
+            exit 1
+          fi
+          PRE="$PAYLOAD_PRERELEASE"
+          [ -z "$PRE" ] && PRE="$INPUT_PRERELEASE"
+          PRE="${PRE:-false}"
+          case "$PRE" in true|True|1) PRE=true;; *) PRE=false;; esac
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+          {
+            echo "### VOBE 发布"
+            echo "- 版本：\`v$V\`"
+            echo "- 预发版：\`$PRE\`"
+            echo "- 触发：\`${{ github.event_name }}\` (\`${REF_NAME:-${{ github.sha }}}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------- 2. 门禁：全量单测 + 本地闭环自检 ----------
+  test:
+    name: test (gate)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk libportaudio2 libx11-6 libxtst6 \
+            libglib2.0-0 libgl1 xvfb
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Syntax check
+        run: python -m compileall -q src app.py selftest.py tools
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Selftest (headless X)
+        run: xvfb-run -a python selftest.py
+
+  # ---------- 3. 三平台四目标打包 ----------
+  build:
+    name: build ${{ matrix.name }}
+    needs: [prepare, test]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            artifact: VOBE-windows-x64.zip
+          - name: linux-x64
+            os: ubuntu-22.04
+            artifact: VOBE-linux-x64.tar.gz
+          - name: macos-arm64
+            os: macos-15
+            artifact: VOBE-macos-arm64.zip
+          - name: macos-x64
+            os: macos-15-intel
+            artifact: VOBE-macos-x64.zip
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        if: runner.os != 'Linux'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 python3-venv python3-tk \
+            libportaudio2 libx11-6 libxtst6 libglib2.0-0 libgl1
+
+      - name: Prepare icon (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/logo.iconset
+          for s in 16 32 128 256 512; do
+            sips -z "$s" "$s" assets/logo.png --out "build/logo.iconset/icon_${s}x${s}.png" >/dev/null
+            d=$((s * 2))
+            sips -z "$d" "$d" assets/logo.png --out "build/logo.iconset/icon_${s}x${s}@2x.png" >/dev/null
+          done
+          iconutil -c icns build/logo.iconset -o assets/logo.icns
+          ls -l assets/logo.icns
+
+      - name: Install deps, run tests, build (bash)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            BASE_PY="python"
+            VENV_PY=".venv/Scripts/python.exe"
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            BASE_PY="python"
+            VENV_PY=".venv/bin/python"
+          else
+            BASE_PY="/usr/bin/python3"
+            VENV_PY=".venv/bin/python"
+          fi
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            "$BASE_PY" -m venv .venv
+          else
+            "$BASE_PY" -m venv --system-site-packages .venv
+          fi
+          "$VENV_PY" -m pip install --upgrade pip
+          "$VENV_PY" -m pip install -r requirements.txt pyinstaller
+          "$VENV_PY" -c "import tkinter, aiohttp, av, sounddevice, numpy; print('deps ok, Tk', tkinter.TkVersion)"
+          # 把版本号写入本次构建的源码（不改动仓库文件，仅影响本 job 工作区）
+          "$VENV_PY" tools/set_version.py "$VERSION"
+          "$VENV_PY" -m unittest tests.test_platform -q
+          "$VENV_PY" -m PyInstaller VOBE.spec --noconfirm --clean
+
+      - name: Write build info
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          printf '{"version":"%s","commit":"%s","built_at":"%s","target":"%s","runner":"%s","python":"%s"}\n' \
+            "$VERSION" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${{ matrix.name }}" \
+            "$RUNNER_OS" "$(python --version 2>&1 | awk '{print $2}')" > dist/build-info.json
+          cat dist/build-info.json
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            powershell -NoProfile -Command "Compress-Archive -Path 'dist/VOBE.exe','dist/build-info.json' -DestinationPath '${{ matrix.artifact }}' -Force"
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            tar -czf "${{ matrix.artifact }}" -C dist VOBE build-info.json
+          else
+            codesign --force --deep --sign - dist/VOBE.app
+            (cd dist && zip -qry "../${{ matrix.artifact }}" VOBE.app build-info.json)
+          fi
+          ls -lh "${{ matrix.artifact }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VOBE-${{ matrix.name }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---------- 4. 统一发布 GitHub Release ----------
+  release:
+    name: publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+          sha256sum VOBE-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write release notes
+        run: |
+          set -euo pipefail
+          cat > RELEASE_NOTES.md <<EOF
+          ## VOBE v${VERSION} 三端安装包
+
+          | 平台 | 文件 | 说明 |
+          | --- | --- | --- |
+          | Windows 10/11 x64 | \`VOBE-windows-x64.zip\` | 解压后双击 \`VOBE.exe\`（Portable，首次 SmartScreen 选「更多信息 → 仍要运行」） |
+          | Linux x64 | \`VOBE-linux-x64.tar.gz\` | 解压后运行 \`./VOBE/VOBE\`，需 X11 会话与 \`libx11-6 libxtst6\` |
+          | macOS Apple Silicon | \`VOBE-macos-arm64.zip\` | 解压得 \`VOBE.app\`（ad-hoc 签名），首次右键打开，并在「辅助功能」中授权 |
+          | macOS Intel | \`VOBE-macos-x64.zip\` | 同上 |
+
+          - 全部产物校验和见 \`SHA256SUMS.txt\`
+          - 每个压缩包内附 \`build-info.json\`（版本 / commit / 构建时间）
+          - 虚拟声卡驱动：Windows 用 VB-Cable，macOS 用 BlackHole 2ch，Linux 用 PulseAudio null-sink（详见看板「本地驱动」卡片引导）
+          EOF
+          cat RELEASE_NOTES.md
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.prepare.outputs.version }}
+          name: VOBE v${{ needs.prepare.outputs.version }}
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: true
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          draft: false
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/VOBE-windows-x64.zip
+            release-assets/VOBE-linux-x64.tar.gz
+            release-assets/VOBE-macos-arm64.zip
+            release-assets/VOBE-macos-x64.zip
+            release-assets/SHA256SUMS.txt
+
+      - name: Sync version bump back to main
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          git config user.name "VOBE Release Bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          python3 tools/set_version.py "$VERSION"
+          if ! git diff --quiet -- src/version.py; then
+            git add src/version.py
+            git commit -m "chore(release): v${VERSION} [skip ci]"
+            git push origin HEAD:main
+          else
+            echo "src/version.py 已是 v${VERSION}，无需回写"
+          fi
+
+  # ---------- 5. 码云镜像（可选，失败不阻塞） ----------
+  mirror:
+    name: mirror to gitee
+    needs: [prepare, release]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+    steps:
+      - name: Skipped (no token)
+        if: env.GITEE_TOKEN == ''
+        run: echo "::notice::未配置 GITEE_TOKEN，跳过码云镜像同步"
+
+      - uses: actions/checkout@v4
+        if: env.GITEE_TOKEN != ''
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        if: env.GITEE_TOKEN != ''
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Push tag and sync release to Gitee
+        if: env.GITEE_TOKEN != ''
+        run: |
+          set -uo pipefail
+          git push "https://oauth2:${GITEE_TOKEN}@gitee.com/btbj/vobe.git" \
+            "refs/tags/v${VERSION}:refs/tags/v${VERSION}" \
+            || echo "::warning::tag 同步到码云失败（可能已存在或无权限）"
+          API="https://gitee.com/api/v5/repos/btbj/vobe/releases"
+          BODY="VOBE v${VERSION} 三端安装包（同步自 GitHub Release）。校验和与详细说明见附件及 GitHub Releases。"
+          RESP=$(curl -sS -X POST "$API" \
+            --data-urlencode "access_token=${GITEE_TOKEN}" \
+            --data-urlencode "tag_name=v${VERSION}" \
+            --data-urlencode "name=VOBE v${VERSION}" \
+            --data-urlencode "body=${BODY}" \
+            --data-urlencode "prerelease=${PRERELEASE}" || true)
+          echo "Gitee create release: $(echo "$RESP" | head -c 300)"
+          RID=$(echo "$RESP" | python3 -c "import sys,json; print(json.load(sys.stdin).get('id',''))" 2>/dev/null || true)
+          if [ -z "$RID" ]; then
+            echo "::warning::码云创建 Release 失败（可能无权限或接口受限），已跳过附件上传"
+            exit 0
+          fi
+          for f in release-assets/VOBE-* release-assets/SHA256SUMS.txt; do
+            [ -f "$f" ] || continue
+            echo "上传 $f"
+            curl -sS -X POST "${API}/${RID}/attach_files" \
+              -F "access_token=${GITEE_TOKEN}" \
+              -F "file=@${f}" | head -c 200 || echo "::warning::上传 $f 失败"
+            echo
+          done
+
+  # ---------- 6. 汇总 ----------
+  summary:
+    name: summary
+    needs: [prepare, release, mirror]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          {
+            echo "### VOBE v${{ needs.prepare.outputs.version }} 发布结果"
+            echo "| 阶段 | 结果 |"
+            echo "| --- | --- |"
+            echo "| 版本解析 prepare | ${{ needs.prepare.result }} |"
+            echo "| GitHub Release | ${{ needs.release.result }} |"
+            echo "| 码云镜像 mirror | ${{ needs.mirror.result }} |"
+            echo ""
+            echo "下载页：https://github.com/btbj/Vobe/releases/tag/v${{ needs.prepare.outputs.version }}"
+          } >> "$GITHUB_STEP_SUMMARY"

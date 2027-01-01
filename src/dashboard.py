@@ -28,6 +28,7 @@ from . import single_instance
 from .core.platform.base import parse_combo
 from .core.platform.factory import default_wechat_hotkey
 from .server import bind_tls, create_app, server_of
+from .version import APP_VERSION as _APP_VERSION
 
 
 COLORS = {
@@ -51,7 +52,7 @@ COLORS = {
 
 FONT_SANS = "Segoe UI"
 FONT_MONO = "Consolas"
-APP_VERSION = "v1.4.0"
+APP_VERSION = f"v{_APP_VERSION}"
 
 
 class Card(tk.Frame):

@@ -23,6 +23,7 @@ from .core.discovery import DiscoveryBroadcaster
 from .core.driver_check import inspect_driver, uninstall_driver
 from .core.platform.factory import create_backend, default_wechat_hotkey
 from .core.rt_output import RealtimeAudioOutput
+from .version import APP_VERSION
 
 
 class VobeServer:
@@ -471,6 +472,7 @@ class VobeServer:
             elapsed = int(time.time() - self._connect_started_at)
             uptime = f"{elapsed // 3600:02d}:{(elapsed % 3600) // 60:02d}:{elapsed % 60:02d}"
         payload = {
+            "version": APP_VERSION,
             "platform": self.backend.platform_name,
             "platform_display": self.backend.display_name,
             "platform_permission": {
