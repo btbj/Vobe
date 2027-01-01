@@ -1214,8 +1214,19 @@ class VobeDashboard:
                 self.status = self._status_queue.get_nowait()
         except queue.Empty:
             pass
-        self.render_status()
-        self.root.after(1200, self.poll_status)
+        try:
+            self.render_status()
+        except Exception as exc:
+            # 渲染异常不能中断轮询，否则配对码轮换后二维码/界面会停在旧快照。
+            self.logger.exception("看板状态渲染异常")
+            err_text = f"看板状态渲染异常: {exc}"
+            if getattr(self, "_last_render_error", "") != err_text:
+                self._last_render_error = err_text
+                self.append_log(err_text)
+        else:
+            self._last_render_error = ""
+        finally:
+            self.root.after(1200, self.poll_status)
 
     def render_status(self) -> None:
         if not self.status:
@@ -1575,6 +1586,7 @@ class VobeDashboard:
             "开启后在局域网周期广播服务信息；灰态为未启用，黄态为开启但广播异常。",
             ["windows", "macos", "linux"], "broadcast")
 
+        cert_error = str(st.get("cert_error") or "").strip()
         has_cert = bool(st.get("has_cert"))
         if cert_error:
             cert_state, cert_value = "error", "证书生成失败"

@@ -213,5 +213,44 @@ class StatusSplitTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data["has_cert"])
 
 
+class DashboardDiagnosticsTests(unittest.TestCase):
+    def test_build_diagnostics_uses_has_cert_and_cert_error(self):
+        from src.dashboard import VobeDashboard
+
+        d = VobeDashboard.__new__(VobeDashboard)
+        d.cfg = {"port": 8080}
+        d.status = {
+            "platform": "windows",
+            "host": "0.0.0.0",
+            "port": 8080,
+            "connected": 0,
+            "pair_code": "123456",
+            "https_enabled": True,
+            "has_cert": True,
+            "tls_bound": True,
+            "cert_error": "",
+            "startup_error": "",
+            "discovery": {"enabled": False, "running": False},
+            "audio": {"save_enabled": False, "stats": {"frames": 0}, "level": {"peak": 0},
+                      "rt_output": {"enabled": True, "device": "CABLE Input"}},
+            "audio_uplink": {"active": False},
+            "default_input": {"enabled": False, "switched": False},
+            "platform_permission": {"ok": True},
+            "audio_driver": {"state": "ready", "name": "VB-Cable"},
+            "last_instruction": "—",
+        }
+        items = d._build_diagnostics()
+        by_id = {item["id"]: item for item in items}
+        self.assertIn("cert", by_id)
+        self.assertEqual(by_id["cert"]["state"], "ok")
+        self.assertEqual(by_id["tls"]["state"], "ok")
+        self.assertGreaterEqual(len(items), 15)
+
+        d.status["cert_error"] = "证书生成失败"
+        d.status["has_cert"] = False
+        by_id = {item["id"]: item for item in d._build_diagnostics()}
+        self.assertEqual(by_id["cert"]["state"], "error")
+
+
 if __name__ == "__main__":
     unittest.main()
