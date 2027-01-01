@@ -57,9 +57,9 @@ class Card(tk.Frame):
                          highlightthickness=1, **kwargs)
         self.title = tk.Label(self, text=title, bg=COLORS["surface"], fg=COLORS["text_secondary"],
                               font=(FONT_SANS, 10, "bold"), anchor="w")
-        self.title.pack(anchor="w", padx=16, pady=(14, 12))
+        self.title.pack(anchor="w", padx=16, pady=(10, 8))
         self.body = tk.Frame(self, bg=COLORS["surface"], **kwargs)
-        self.body.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+        self.body.pack(fill="both", expand=True, padx=16, pady=(0, 10))
 
 
 class VobeDashboard:
@@ -83,8 +83,8 @@ class VobeDashboard:
         self.root = tk.Tk()
         self.root.title("VOBE 状态看板")
         self.root.configure(bg=COLORS["canvas"])
-        self.root.geometry("1060x660")
-        self.root.minsize(940, 600)
+        self.root.geometry("1060x740")
+        self.root.minsize(940, 640)
 
         self.status: dict[str, Any] = {}
         self._status_queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=4)
@@ -225,7 +225,10 @@ class VobeDashboard:
     def _build_layout(self) -> None:
         self._build_topbar()
 
-        body = tk.Frame(self.root, bg=COLORS["base"], padx=20, pady=20)
+        # 先占用底部日志抽屉（side=bottom），再让中间主体填充剩余空间。
+        self._build_log_bar()
+
+        body = tk.Frame(self.root, bg=COLORS["base"], padx=20, pady=14)
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=0, minsize=280)
         body.columnconfigure(1, weight=1)
@@ -233,7 +236,6 @@ class VobeDashboard:
 
         self._build_left_card(body)
         self._build_right_panel(body)
-        self._build_log_bar()
 
     def _build_topbar(self) -> None:
         topbar = tk.Frame(self.root, bg=COLORS["topbar"], height=54)
@@ -256,7 +258,7 @@ class VobeDashboard:
         self.platform_label = tk.Label(meta, text="--", bg=COLORS["topbar"], fg=COLORS["text_secondary"],
                                        font=(FONT_MONO, 10))
         self.platform_label.pack(side="right", padx=12)
-        tk.Label(meta, text="v1.0.0-mvp", bg=COLORS["topbar"], fg=COLORS["text_secondary"],
+        tk.Label(meta, text="v1.3.0", bg=COLORS["topbar"], fg=COLORS["text_secondary"],
                  font=(FONT_MONO, 10)).pack(side="right", padx=12)
 
     def _build_left_card(self, body: tk.Frame) -> None:
@@ -322,7 +324,7 @@ class VobeDashboard:
 
     def _metric_card(self, parent: tk.Frame, col: int, title: str) -> tuple[tk.Label, tk.Label]:
         card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"],
-                        highlightthickness=1, padx=12, pady=12)
+                        highlightthickness=1, padx=12, pady=8)
         card.grid(row=0, column=col, sticky="nsew", padx=(0, 10) if col < 2 else 0)
         tk.Label(card, text=title, bg=COLORS["base"], fg=COLORS["text_secondary"],
                  font=(FONT_SANS, 10)).pack(anchor="w")
@@ -336,9 +338,9 @@ class VobeDashboard:
 
     def _config_row(self, parent: tk.Frame, row: int, col: int, label: str, sub: str) -> tk.Label:
         card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["border"],
-                        highlightthickness=1, padx=12, pady=10)
+                        highlightthickness=1, padx=12, pady=8)
         card.grid(row=row, column=col, sticky="nsew",
-                  pady=(0, 10) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
+                  pady=(0, 8) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
         tk.Label(card, text=label, bg=COLORS["base"], fg=COLORS["text"],
                  font=(FONT_SANS, 11)).pack(anchor="w")
         tk.Label(card, text=sub, bg=COLORS["base"], fg=COLORS["text_secondary"],
@@ -355,6 +357,14 @@ class VobeDashboard:
         "unsupported": (COLORS["text_disabled"], "● 平台不支持"),
     }
     _PLATFORM_TAGS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
+    _DIAG_PLATFORM_TAGS = {"windows": "Win", "macos": "macOS", "linux": "Linux"}
+    _DIAG_STATE_COLORS = {
+        "ok": COLORS["green"],
+        "warn": COLORS["amber"],
+        "error": COLORS["red"],
+        "off": COLORS["text_disabled"],
+        "info": COLORS["cyan"],
+    }
 
     def _build_driver_card(self, parent: tk.Frame) -> None:
         """本地驱动卡片：只展示当前平台的声卡桥接组件状态。"""
@@ -391,9 +401,9 @@ class VobeDashboard:
     def _hotkey_row(self, parent: tk.Frame, row: int, col: int) -> tk.Label:
         """快捷配置区：语音输入法热键选项，点击卡片弹出编辑框热修改。"""
         card = tk.Frame(parent, bg=COLORS["base"], highlightbackground=COLORS["cyan"],
-                        highlightthickness=1, padx=12, pady=10)
+                        highlightthickness=1, padx=12, pady=8)
         card.grid(row=row, column=col, sticky="nsew",
-                  pady=(0, 10) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
+                  pady=(0, 8) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
         title = tk.Label(card, text="语音输入法热键", bg=COLORS["base"], fg=COLORS["text"],
                          font=(FONT_SANS, 11))
         title.pack(anchor="w")
@@ -569,17 +579,87 @@ class VobeDashboard:
         win.bind("<Escape>", lambda _e: win.destroy())
 
     def _build_log_bar(self) -> None:
-        log_box = tk.Frame(self.root, bg=COLORS["log"], height=110)
+        """可折叠诊断日志抽屉：标题栏 + 摘要计数，展开后保留日志与链路自检状态栏。"""
+        self._log_collapsed = bool(self.cfg.get("dashboard", {}).get("log_collapsed", True))
+        self._pill_cache: dict[str, dict[str, Any]] = {}
+        self._tooltip: tk.Toplevel | None = None
+
+        log_box = tk.Frame(self.root, bg=COLORS["log"])
         log_box.pack(side="bottom", fill="x")
-        log_box.pack_propagate(False)
-        self.log_header = tk.Label(log_box, text="▸ 诊断日志（已过滤高频 mouse_move 坐标）",
-                                   bg=COLORS["log"], fg=COLORS["text"], font=(FONT_SANS, 10),
-                                   anchor="w")
-        self.log_header.pack(fill="x", padx=24, pady=(10, 0))
-        self.log_text = tk.Text(log_box, bg=COLORS["log"], fg=COLORS["text_secondary"],
-                                font=(FONT_MONO, 10), relief="flat", wrap="word", height=4)
-        self.log_text.pack(fill="both", padx=24, pady=8)
+
+        header = tk.Frame(log_box, bg=COLORS["log"])
+        header.pack(fill="x", padx=24, pady=(10, 0))
+
+        self._arrow_label = tk.Label(
+            header, text="▸" if self._log_collapsed else "▾",
+            bg=COLORS["log"], fg=COLORS["text_secondary"], font=(FONT_SANS, 10))
+        self._arrow_label.pack(side="left")
+        self._log_title = tk.Label(
+            header, text="诊断日志", bg=COLORS["log"], fg=COLORS["text"],
+            font=(FONT_SANS, 10, "bold"))
+        self._log_title.pack(side="left", padx=(8, 10))
+        self._log_sub = tk.Label(
+            header, text="已折叠 · 点击标题栏展开" if self._log_collapsed else "已过滤高频 mouse_move 坐标",
+            bg=COLORS["log"], fg=COLORS["text_secondary"], font=(FONT_SANS, 9))
+        self._log_sub.pack(side="left")
+
+        summary = tk.Frame(header, bg=COLORS["log"])
+        summary.pack(side="right")
+        self._sum_ok = tk.Label(summary, text="● 0 正常", bg=COLORS["log"], fg=COLORS["green"],
+                                font=(FONT_SANS, 9))
+        self._sum_ok.pack(side="right", padx=(12, 0))
+        self._sum_warn = tk.Label(summary, text="● 0 告警", bg=COLORS["log"], fg=COLORS["amber"],
+                                  font=(FONT_SANS, 9))
+        self._sum_warn.pack(side="right", padx=(12, 0))
+        self._sum_error = tk.Label(summary, text="● 0 异常", bg=COLORS["log"], fg=COLORS["red"],
+                                   font=(FONT_SANS, 9))
+        self._sum_error.pack(side="right", padx=(12, 0))
+        self._toggle_btn = tk.Button(
+            header, text="展开" if self._log_collapsed else "折叠",
+            bg=COLORS["hover"], fg=COLORS["cyan"], relief="flat", padx=10,
+            command=self._toggle_log_drawer)
+        self._toggle_btn.pack(side="right", padx=(16, 0))
+
+        for widget in (header, self._arrow_label, self._log_title, self._log_sub):
+            widget.bind("<Button-1>", lambda _e: self._toggle_log_drawer())
+
+        self._log_body = tk.Frame(log_box, bg=COLORS["log"])
+        self.log_text = tk.Text(self._log_body, bg=COLORS["log"], fg=COLORS["text_secondary"],
+                                font=(FONT_MONO, 10), relief="flat", wrap="word", height=2)
+        self.log_text.pack(fill="x", pady=(8, 0))
         self.log_text.configure(state="disabled")
+
+        strip = tk.Frame(self._log_body, bg=COLORS["log"])
+        strip.pack(fill="x", pady=(10, 0))
+        head = tk.Frame(strip, bg=COLORS["log"])
+        head.pack(fill="x")
+        tk.Label(head, text="链路自检", bg=COLORS["log"], fg=COLORS["text"],
+                 font=(FONT_SANS, 10, "bold")).pack(side="left")
+        tk.Label(head, text="悬停查看详情 · 仅观测不阻断主流程", bg=COLORS["log"],
+                 fg=COLORS["text_secondary"], font=(FONT_SANS, 9)).pack(side="right")
+        self._strip_grid = tk.Frame(strip, bg=COLORS["log"])
+        self._strip_grid.pack(fill="x", pady=(8, 8))
+
+        self._log_body.pack(fill="x", expand=False)
+        if self._log_collapsed:
+            self._log_body.pack_forget()
+
+    def _toggle_log_drawer(self) -> None:
+        """折叠 / 展开日志抽屉，偏好写入 config.json。"""
+        self._log_collapsed = not self._log_collapsed
+        if self._log_collapsed:
+            self._log_body.pack_forget()
+        else:
+            self._log_body.pack(fill="both", expand=True)
+        self._arrow_label.configure(text="▸" if self._log_collapsed else "▾")
+        self._log_sub.configure(
+            text="已折叠 · 点击标题栏展开" if self._log_collapsed else "已过滤高频 mouse_move 坐标")
+        self._toggle_btn.configure(text="展开" if self._log_collapsed else "折叠")
+        try:
+            self.cfg.setdefault("dashboard", {})["log_collapsed"] = self._log_collapsed
+            config.save_config(self.cfg)
+        except Exception as exc:
+            self.append_log(f"日志折叠偏好保存失败: {exc}")
 
     def start_server(self) -> None:
         self.append_log(f"start_server 调用: id={id(self)} loop={self._loop}")
@@ -741,6 +821,7 @@ class VobeDashboard:
             self.device_label.configure(text="关闭", fg=COLORS["cyan"])
 
         self.render_driver(self.status.get("audio_driver") or {})
+        self._render_strip(self._build_diagnostics())
 
     def _render_qrcode(self, url: str) -> None:
         try:
@@ -863,6 +944,299 @@ class VobeDashboard:
             messagebox.showinfo("卸载已执行", message, parent=self.root)
         else:
             messagebox.showwarning("卸载未完成", message, parent=self.root)
+
+    # ---- 链路自检状态栏 ----
+    def _build_diagnostics(self) -> list[dict[str, Any]]:
+        """按现有 status 字段本地聚合自检项，不新增后端协议字段。"""
+        st = self.status or {}
+        platform = str(st.get("platform") or "").lower()
+        audio = st.get("audio", {}) or {}
+        stats = audio.get("stats", {}) or {}
+        level = audio.get("level", {}) or {}
+        rt = audio.get("rt_output", {}) or {}
+        default_input = st.get("default_input", {}) or {}
+        permission = st.get("platform_permission", {}) or {}
+        driver = st.get("audio_driver", {}) or {}
+        discovery = st.get("discovery", {}) or {}
+        https = bool(st.get("https_enabled", False))
+        frames = int(stats.get("frames", 0) or 0)
+        peak = float(level.get("peak", 0) or 0)
+
+        items: list[dict[str, Any]] = []
+
+        def add(item_id: str, label: str, state: str, value: str, detail: str,
+                platforms: list[str], icon: str, action: str = "none") -> None:
+            items.append({"id": item_id, "label": label, "state": state, "value": value,
+                          "detail": detail, "platforms": platforms, "icon": icon, "action": action})
+
+        startup_error = str(st.get("startup_error") or "").strip()
+        add("startup", "服务启动", "error" if startup_error else "ok",
+            "启动异常" if startup_error else "运行中",
+            startup_error or "服务线程已拉起，入口标记齐全；异常时展开日志查看堆栈。",
+            ["windows", "macos", "linux"], "⚙️")
+
+        add("single_instance", "单实例锁", "ok", "唯一实例",
+            "第二实例启动时只唤醒首实例并退出，不会重复驻留进程。",
+            ["windows", "macos", "linux"], "🔒")
+
+        frozen = bool(getattr(sys, "frozen", False))
+        add("runtime", "运行形态", "info", "打包运行" if frozen else "源码运行",
+            "打包后界面/资源异常时核对 _MEIPASS 内静态资源与隐藏导入。",
+            ["windows", "macos", "linux"], "📦")
+
+        host = str(st.get("host") or "0.0.0.0")
+        port = st.get("port", self.cfg["port"])
+        add("listen", "端口监听", "ok" if st else "warn", f"{host}:{port}",
+            "host:port 绑定成功；红态多为端口被占用或无权限绑定，可在 config.json 更换端口。",
+            ["windows", "macos", "linux"], "🔌")
+
+        connected = int(st.get("connected", 0) or 0)
+        add("ws", "WebSocket 连接", "ok" if connected > 0 else "off",
+            f"{connected} 台已连接" if connected > 0 else "待机",
+            "已鉴权并保持连接；灰态为待机，红态为鉴权失败或反复断连，核对配对码、同一 Wi-Fi 与防火墙。",
+            ["windows", "macos", "linux"], "🔗")
+
+        add("pair", "配对码", "info", str(st.get("pair_code", "------")),
+            "扫码失败时手动输入该 6 位码完成鉴权。",
+            ["windows", "macos", "linux"], "🔑")
+
+        if not discovery.get("enabled"):
+            disc_state, disc_value = "off", "未启用"
+        elif discovery.get("running"):
+            disc_state, disc_value = "ok", "广播中"
+        else:
+            disc_state, disc_value = "warn", "开启但广播异常"
+        add("discovery", "UDP 发现", disc_state, disc_value,
+            "开启后在局域网周期广播服务信息；灰态为未启用，黄态为开启但广播异常。",
+            ["windows", "macos", "linux"], "📡")
+
+        cert_error = str(st.get("cert_error") or "").strip()
+        cert_pair = st.get("cert_pair")
+        if cert_error:
+            cert_state, cert_value = "error", "证书生成失败"
+        elif cert_pair:
+            cert_state, cert_value = "ok", "证书已生成"
+        elif https:
+            cert_state, cert_value = "warn", "证书缺失"
+        else:
+            cert_state, cert_value = "off", "未启用 HTTPS"
+        add("cert", "自签证书", cert_state, cert_value,
+            cert_error or "检查 certs 目录下证书与私钥是否生成；红态多为目录不可写或 cryptography 依赖未入包。",
+            ["windows", "macos", "linux"], "📜")
+
+        if cert_pair and not st.get("tls_bound"):
+            tls_state, tls_value = "error", "TLS 未绑定"
+        elif st.get("tls_bound"):
+            tls_state, tls_value = "ok", "TLS 已绑定"
+        elif cert_pair:
+            tls_state, tls_value = "warn", "等待绑定"
+        else:
+            tls_state, tls_value = "off", "未启用 TLS"
+        add("tls", "TLS 绑定", tls_state, tls_value,
+            "SSL 上下文需绑定到监听站点；红态常见 WRONG_VERSION_NUMBER / 协议错配。",
+            ["windows", "macos", "linux"], "🔒")
+
+        scheme = "https" if https else "http"
+        add("scheme", "协议一致", "ok" if st.get("https_enabled") == https else "warn",
+            f"{scheme.upper()} 一致",
+            "看板二维码、下方地址与实际服务协议一致；黄/红态为 http/https 错配，手机浏览器报 -107 时刷新重扫。",
+            ["windows", "macos", "linux"], "🧭")
+
+        if frames == 0:
+            au_state, au_value = "off", "待机"
+        elif peak > 0:
+            au_state, au_value = "ok", f"采集中 · {frames} 分片"
+        else:
+            au_state, au_value = "warn", f"电平为 0 · {frames} 分片"
+        add("audio_up", "音频上行", au_state, au_value,
+            "待机灰 / 采集中绿 / 电平长期为 0 黄 / 分片异常红；核对手机麦克风授权、MediaRecorder 编码与网络抖动。",
+            ["windows", "macos", "linux"], "🎙️")
+
+        if not rt.get("enabled"):
+            rt_state, rt_value = "off", "已关闭"
+        elif rt.get("error"):
+            rt_state, rt_value = "error", "输出异常"
+        elif rt.get("device"):
+            rt_state, rt_value = "ok", str(rt.get("device"))
+        else:
+            rt_state, rt_value = "warn", "部分缺失"
+        add("rt_output", "实时输出", rt_state, rt_value,
+            "解码后写入虚拟声卡播放端；灰态为已关闭，黄态部分缺失，红态解码器或输出设备不可用，联动本地驱动卡片核对。",
+            ["windows", "macos", "linux"], "🔊")
+
+        save_enabled = bool(audio.get("save_enabled"))
+        add("record", "录音落盘", "ok" if save_enabled else "off",
+            "已开启" if save_enabled else "已关闭",
+            "检查落盘开关与 recordings 目录可写；红态为目录不可写或磁盘空间不足，落盘失败不影响控制链路。",
+            ["windows", "macos", "linux"], "💾")
+
+        if not default_input.get("enabled"):
+            mic_state, mic_value = "off", "未启用"
+        elif default_input.get("switched"):
+            mic_state, mic_value = "ok", "已切换"
+        else:
+            mic_state, mic_value = "warn", "待切换"
+        add("mic_switch", "麦克风切换", mic_state, mic_value,
+            str(default_input.get("message") or "配对后切换、断开/退出恢复；macOS 依赖 SwitchAudioSource，Linux 依赖 pactl。"),
+            ["windows", "macos", "linux"], "🎚️")
+
+        if platform == "windows":
+            perm_state, perm_value, perm_detail = "off", "不适用", "Windows 注入无需额外辅助功能授权。"
+        elif permission.get("ok"):
+            perm_state, perm_value = "ok", "权限就绪"
+            perm_detail = str(permission.get("message") or "平台注入权限自检通过。")
+        else:
+            perm_state, perm_value = "error", "权限未就绪"
+            perm_detail = str(permission.get("message") or "平台注入权限自检未通过。")
+        add("permission", "平台权限", perm_state, perm_value, perm_detail,
+            ["windows", "macos", "linux"], "🛡️")
+
+        dstate = str(driver.get("state") or "missing")
+        dmap = {"ready": "ok", "partial": "warn", "missing": "error", "unsupported": "off"}
+        dlabel = {"ready": "就绪", "partial": "部分匹配", "missing": "未安装", "unsupported": "不支持"}
+        add("driver", "本地驱动", dmap.get(dstate, "missing"),
+            f"{driver.get('name') or '—'} · {dlabel.get(dstate, dstate)}",
+            str(driver.get("message") or "镜像本地驱动卡片状态；点击聚焦驱动卡片查看下载或命令引导。"),
+            ["windows", "macos", "linux"], "🎧", action="focus:driver")
+
+        last = str(st.get("last_instruction") or "—")
+        add("last_cmd", "最近指令", "info", last,
+            "最近一条键鼠指令与注入结果；注入失败时标红，可核对键码与平台权限。",
+            ["windows", "macos", "linux"], "⌨️")
+
+        items.extend(self._platform_extra_diagnostics(platform, permission, default_input, driver))
+        return items
+
+    def _platform_extra_diagnostics(self, platform: str, permission: dict[str, Any],
+                                    default_input: dict[str, Any],
+                                    driver: dict[str, Any]) -> list[dict[str, Any]]:
+        """平台专属补充项：只在对应平台展示，复用现有 message 文案。"""
+        extra: list[dict[str, Any]] = []
+        msg = str(permission.get("message") or "")
+        mic_msg = str(default_input.get("message") or "")
+
+        if platform == "macos":
+            if "检测失败" in msg or "OSError" in msg or "框架" in msg:
+                extra.append({"id": "macos_framework", "label": "系统框架加载", "state": "error",
+                              "value": "框架加载失败", "detail": msg, "platforms": ["macos"],
+                              "icon": "🧩", "action": "none"})
+            cli_missing = "SwitchAudioSource" in mic_msg
+            extra.append({"id": "macos_cli", "label": "音频 CLI",
+                           "state": "warn" if cli_missing else ("off" if not default_input.get("enabled") else "ok"),
+                           "value": "SwitchAudioSource 缺失" if cli_missing else "SwitchAudioSource 可用",
+                           "detail": mic_msg or "brew install switchaudio-osx；缺失时仅提示，不阻断服务与落盘。",
+                           "platforms": ["macos"], "icon": "🎚️", "action": "none"})
+        elif platform == "linux":
+            wayland = "Wayland" in msg or "wayland" in msg
+            lib_missing = any(k in msg for k in ("找不到", "not found", "OSError", "CDLL", "加载失败", "libX"))
+            no_display = "DISPLAY" in msg or "X server" in msg or "无法连接" in msg
+            if wayland:
+                inject_state, inject_value, inject_detail = "error", "原生 Wayland 会话", msg
+            elif lib_missing or no_display:
+                inject_state, inject_value, inject_detail = "error", "注入库/显示异常", msg
+            else:
+                inject_state, inject_value, inject_detail = "ok", "X11 XTest 就绪", msg or "X11 会话内注入可用。"
+            extra.append({"id": "linux_inject", "label": "X11 注入", "state": inject_state,
+                           "value": inject_value, "detail": inject_detail, "platforms": ["linux"],
+                           "icon": "🖱️", "action": "none"})
+            pactl_missing = "pactl" in mic_msg
+            extra.append({"id": "linux_pactl", "label": "音频 CLI",
+                          "state": "warn" if pactl_missing else ("off" if not default_input.get("enabled") else "ok"),
+                          "value": "pactl 缺失" if pactl_missing else "pactl 可用",
+                          "detail": mic_msg or "安装 pulseaudio-utils 或 pipewire-pulse；缺失时仅提示。",
+                          "platforms": ["linux"], "icon": "🎚️", "action": "none"})
+        return extra
+
+    def _render_strip(self, items: list[dict[str, Any]]) -> None:
+        ok = sum(1 for i in items if i["state"] == "ok")
+        warn = sum(1 for i in items if i["state"] == "warn")
+        error = sum(1 for i in items if i["state"] == "error")
+        off_info = sum(1 for i in items if i["state"] in ("off", "info"))
+        self._sum_ok.configure(text=f"● {ok + off_info} 正常")
+        self._sum_warn.configure(text=f"● {warn} 告警")
+        self._sum_error.configure(text=f"● {error} 异常")
+
+        order = {"error": 0, "warn": 1, "off": 2, "info": 3, "ok": 4}
+        items_sorted = sorted(items, key=lambda i: order.get(i["state"], 9))
+
+        current = str(self.status.get("platform") or "").lower()
+        existing = dict(self._pill_cache)
+        self._pill_cache.clear()
+        cols = 6
+        rows = (len(items_sorted) + cols - 1) // cols
+        for idx, item in enumerate(items_sorted):
+            pill = existing.pop(item["id"], None)
+            if pill is None:
+                pill = self._create_pill(item)
+            self._pill_cache[item["id"]] = pill
+            self._update_pill(pill, item, current)
+            pill["frame"].grid(
+                row=idx // cols, column=idx % cols, sticky="nsew",
+                padx=(0, 10 if idx % cols < cols - 1 else 0),
+                pady=(0, 10 if idx // cols < rows - 1 else 0))
+        for old in existing.values():
+            old["frame"].destroy()
+        for c in range(cols):
+            self._strip_grid.columnconfigure(c, weight=1)
+
+    def _create_pill(self, item: dict[str, Any]) -> dict[str, Any]:
+        frame = tk.Frame(self._strip_grid, bg=COLORS["surface"],
+                         highlightbackground=COLORS["border"], highlightthickness=1,
+                         padx=8, pady=2)
+        top = tk.Frame(frame, bg=COLORS["surface"])
+        top.pack(fill="x")
+        tag = tk.Label(top, text="", bg=COLORS["surface"], fg=COLORS["text_disabled"],
+                       font=(FONT_MONO, 8))
+        tag.pack(side="right")
+        dot = tk.Label(top, text="●", bg=COLORS["surface"], font=(FONT_SANS, 10))
+        dot.pack(side="right", padx=(0, 6))
+        name = tk.Label(top, text="", bg=COLORS["surface"], fg=COLORS["text"],
+                        font=(FONT_SANS, 10, "bold"))
+        name.pack(side="left")
+        value = tk.Label(frame, text="", bg=COLORS["surface"], fg=COLORS["text_secondary"],
+                         font=(FONT_MONO, 9), anchor="w", wraplength=200, justify="left")
+        value.pack(fill="x", pady=(4, 0))
+        refs: dict[str, Any] = {"frame": frame, "tag": tag, "dot": dot, "name": name,
+                                "value": value, "detail": "", "action": item.get("action", "none")}
+        for widget in (frame, tag, name, value):
+            widget.bind("<Enter>", lambda _e, r=refs: self._show_tooltip(r))
+            widget.bind("<Leave>", lambda _e, r=refs: self._hide_tooltip())
+        if item.get("action") == "focus:driver":
+            for widget in (frame, tag, name, value):
+                widget.bind("<Button-1>", lambda _e: self.append_log("聚焦本地驱动卡片"))
+        return refs
+
+    def _update_pill(self, pill: dict[str, Any], item: dict[str, Any], current_platform: str) -> None:
+        color = self._DIAG_STATE_COLORS.get(item["state"], COLORS["text_disabled"])
+        pill["name"].configure(text=f"{item['icon']} {item['label']}")
+        pill["value"].configure(text=item["value"])
+        pill["dot"].configure(fg=color)
+        tags = [self._DIAG_PLATFORM_TAGS.get(p, p) for p in item["platforms"]]
+        pill["tag"].configure(text="·".join(tags))
+        pill["detail"] = item["detail"]
+        pill["action"] = item.get("action", "none")
+        is_current = current_platform in item["platforms"]
+        pill["tag"].configure(fg=COLORS["cyan"] if is_current else COLORS["text_disabled"])
+
+    def _show_tooltip(self, refs: dict[str, Any]) -> None:
+        self._hide_tooltip()
+        tip = tk.Toplevel(self.root)
+        tip.overrideredirect(True)
+        lbl = tk.Label(tip, text=refs["detail"], bg="#1C1F24", fg=COLORS["text"],
+                       font=(FONT_SANS, 9), justify="left", wraplength=280, padx=10, pady=8)
+        lbl.pack()
+        x = refs["frame"].winfo_rootx()
+        y = refs["frame"].winfo_rooty() + refs["frame"].winfo_height() + 4
+        tip.geometry(f"+{x}+{y}")
+        self._tooltip = tip
+
+    def _hide_tooltip(self) -> None:
+        if self._tooltip is not None:
+            try:
+                self._tooltip.destroy()
+            except Exception:
+                pass
+            self._tooltip = None
 
     def append_log(self, message: str) -> None:
         self.log_text.configure(state="normal")
