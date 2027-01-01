@@ -404,13 +404,18 @@ python -m PyInstaller VOBE.spec --noconfirm --clean
 
 ```powershell
 python selftest.py                                        # 本地闭环自检
-python -m unittest discover -s tests -q                   # 全部单测（19 项）
+python -m unittest discover -s tests -q                   # 全部单测（38 项）
 python -m unittest tests.test_platform tests.test_driver_check -v
 ```
 
 - `selftest.py`：启动本地服务并模拟客户端，验证状态接口、二维码 PNG、错误配对码拒绝、正确配对通过、配置查询、语音热键标签写入、音频分片落盘；
 - `tests/test_platform.py`：平台工厂选择、组合键解析、macOS / Linux 键表、`pactl` 解析、默认麦克风切换 mock、看板热键校验；
-- `tests/test_driver_check.py`：三平台驱动检测状态机（就绪 / 部分匹配 / 未安装）与卸载/下载引导。
+- `tests/test_driver_check.py`：三平台驱动检测状态机（就绪 / 部分匹配 / 未安装）与卸载/下载引导；
+- `tests/test_rt_output.py`：实时音频流式解码回归（首帧在 EOF 前产出、已播放音频不重复解码、关闭输入流可快速退出）。
+
+### 触控板延迟排查（长语音场景）
+
+旧版 `src/core/rt_output.py` 每收到一个 250ms 音频分片都会从头重解码整段累积 WebM，CPU 占用随录音时长线性增长（120s 录音单片重解码约 109ms，4 片/s 约占单核 44%），长时间语音会话会拖慢事件循环与触控板响应。现已改为阻塞式输入流单次流式解码：容器只打开一次、已播放音频不重复解码、按文件头直接指定 `webm` / `mov` / `ogg` 避免格式探测缓冲，120s 音频一次性解码约 0.11s，开销与录音时长无关。同时手机端 `mouse_move` / `wheel` 增加约 60Hz 发送上限与 `ws.bufferedAmount` 背压合并，状态轮询不再每 5 秒重建快捷键 DOM；看板诊断日志限制 400 行并改为后台日志入队、主线程消费。
 
 ---
 

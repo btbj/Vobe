@@ -57,7 +57,20 @@
   let wheelInertiaTimer = null;
   let rafPending = false;
   let pendingMove = { dx: 0, dy: 0 };
+  let lastMoveSentAt = 0;
+  let moveRetryTimer = null;
+  let wheelRafPending = false;
+  let pendingWheel = 0;
+  let lastWheelSentAt = 0;
+  let wheelRetryTimer = null;
+  let shortcutsSignature = '';
+  let statusFetching = false;
   let imeMode = 'hold';
+  // 触控板上限约 60Hz 发送，并在 WS 发送缓冲积压时合并等待，避免越用越延迟
+  const MOVE_MIN_INTERVAL_MS = 16;
+  const WHEEL_MIN_INTERVAL_MS = 16;
+  const WS_BUFFER_HIGH = 1024;
+  const QUEUE_RETRY_MS = 24;
 
   function setStatus(state, text) {
     statusDot.className = `dot ${state}`;
@@ -70,8 +83,12 @@
   }
 
   function renderShortcuts() {
+    const items = status.shortcuts || [];
+    const signature = JSON.stringify(items);
+    if (signature === shortcutsSignature) return;
+    shortcutsSignature = signature;
     keyGrid.innerHTML = '';
-    (status.shortcuts || []).forEach((item) => {
+    items.forEach((item) => {
       const btn = document.createElement('button');
       btn.className = 'key-btn';
       const label = document.createElement('span');
@@ -183,6 +200,8 @@
   }
 
   async function fetchStatus() {
+    if (statusFetching) return;
+    statusFetching = true;
     try {
       const res = await fetch('/api/status');
       status = await res.json();
@@ -195,20 +214,25 @@
       applyStatusToUI(status);
     } catch (err) {
       audioInfo.textContent = '状态获取失败';
+    } finally {
+      statusFetching = false;
     }
   }
 
   function connect() {
     stopReconnect = false;
     setStatus('waiting', '连接中...');
-    ws = new WebSocket(wsUrl());
+    const socket = new WebSocket(wsUrl());
+    ws = socket;
 
-    ws.onopen = () => {
+    socket.onopen = () => {
+      if (ws !== socket) return;
       reconnectDelay = 1000;
-      ws.send(JSON.stringify({ type: 'auth', code: pairInput.value || status.pair_code || '' }));
+      socket.send(JSON.stringify({ type: 'auth', code: pairInput.value || status.pair_code || '' }));
     };
 
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      if (ws !== socket) return;
       let msg;
       try { msg = JSON.parse(event.data); } catch { return; }
       if (msg.type === 'auth_result') {
@@ -234,10 +258,13 @@
       if (msg.type === 'error') audioInfo.textContent = msg.message || '错误';
     };
 
-    ws.onclose = () => {
+    socket.onclose = () => {
+      if (ws !== socket) return;
       authed = false;
       buttonHeld = false;
       micBtn.disabled = true;
+      resetMoveQueue();
+      resetWheelQueue();
       stopRecording();
       if (!stopReconnect) {
         setStatus('red', '已断开，正在重连...');
@@ -245,9 +272,9 @@
       }
     };
 
-    ws.onerror = (err) => {
+    socket.onerror = (err) => {
       audioInfo.textContent = '连接异常：' + (err && err.message ? err.message : 'TLS 或 WS 握手失败');
-      ws.close();
+      try { socket.close(); } catch (e) { /* ignore */ }
     };
   }
 
@@ -271,21 +298,120 @@
     return window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
   }
 
+  function canSendControl() {
+    return !!(ws && ws.readyState === WebSocket.OPEN && authed);
+  }
+
+  function nowMs() {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  }
+
+  function resetMoveQueue() {
+    pendingMove = { dx: 0, dy: 0 };
+    rafPending = false;
+    lastMoveSentAt = 0;
+    if (moveRetryTimer) { clearTimeout(moveRetryTimer); moveRetryTimer = null; }
+  }
+
+  function scheduleMoveFlush(delay) {
+    if (moveRetryTimer) return;
+    moveRetryTimer = setTimeout(() => {
+      moveRetryTimer = null;
+      if (rafPending) return;
+      if (!pendingMove.dx && !pendingMove.dy) return;
+      rafPending = true;
+      requestAnimationFrame(flushMove);
+    }, Math.max(0, delay));
+  }
+
   function flushMove() {
     rafPending = false;
-    if (pendingMove.dx || pendingMove.dy) {
-      send({ type: 'mouse_move', dx: pendingMove.dx, dy: pendingMove.dy });
+    if (!pendingMove.dx && !pendingMove.dy) return;
+    if (!canSendControl()) {
       pendingMove = { dx: 0, dy: 0 };
+      return;
+    }
+    const now = nowMs();
+    const since = now - lastMoveSentAt;
+    if (since < MOVE_MIN_INTERVAL_MS) {
+      scheduleMoveFlush(MOVE_MIN_INTERVAL_MS - since);
+      return;
+    }
+    if ((ws.bufferedAmount || 0) > WS_BUFFER_HIGH) {
+      scheduleMoveFlush(QUEUE_RETRY_MS);
+      return;
+    }
+    const payload = { type: 'mouse_move', dx: pendingMove.dx, dy: pendingMove.dy };
+    pendingMove = { dx: 0, dy: 0 };
+    try {
+      ws.send(JSON.stringify(payload));
+      lastMoveSentAt = now;
+    } catch (err) {
+      pendingMove.dx += payload.dx;
+      pendingMove.dy += payload.dy;
+      scheduleMoveFlush(QUEUE_RETRY_MS);
     }
   }
 
   function queueMove(dx, dy) {
     pendingMove.dx += dx;
     pendingMove.dy += dy;
-    if (!rafPending) {
-      rafPending = true;
-      requestAnimationFrame(flushMove);
+    if (rafPending || moveRetryTimer) return;
+    rafPending = true;
+    requestAnimationFrame(flushMove);
+  }
+
+  function resetWheelQueue() {
+    pendingWheel = 0;
+    wheelRafPending = false;
+    lastWheelSentAt = 0;
+    if (wheelRetryTimer) { clearTimeout(wheelRetryTimer); wheelRetryTimer = null; }
+  }
+
+  function scheduleWheelFlush(delay) {
+    if (wheelRetryTimer) return;
+    wheelRetryTimer = setTimeout(() => {
+      wheelRetryTimer = null;
+      if (wheelRafPending) return;
+      if (!pendingWheel) return;
+      wheelRafPending = true;
+      requestAnimationFrame(flushWheel);
+    }, Math.max(0, delay));
+  }
+
+  function flushWheel() {
+    wheelRafPending = false;
+    if (!pendingWheel) return;
+    if (!canSendControl()) {
+      pendingWheel = 0;
+      return;
     }
+    const now = nowMs();
+    const since = now - lastWheelSentAt;
+    if (since < WHEEL_MIN_INTERVAL_MS) {
+      scheduleWheelFlush(WHEEL_MIN_INTERVAL_MS - since);
+      return;
+    }
+    if ((ws.bufferedAmount || 0) > WS_BUFFER_HIGH) {
+      scheduleWheelFlush(QUEUE_RETRY_MS);
+      return;
+    }
+    const delta = pendingWheel;
+    pendingWheel = 0;
+    try {
+      ws.send(JSON.stringify({ type: 'wheel', delta }));
+      lastWheelSentAt = now;
+    } catch (err) {
+      pendingWheel += delta;
+      scheduleWheelFlush(QUEUE_RETRY_MS);
+    }
+  }
+
+  function queueWheel(delta) {
+    pendingWheel += delta;
+    if (wheelRafPending || wheelRetryTimer) return;
+    wheelRafPending = true;
+    requestAnimationFrame(flushWheel);
   }
 
   function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
@@ -324,6 +450,12 @@
     if (status.mouse.inertia !== false) startTouchInertia();
   });
 
+  touchpad.addEventListener('touchcancel', () => {
+    lastTouch = null;
+    touchVelocity = { x: 0, y: 0 };
+    stopInertia();
+  });
+
   function startTouchInertia() {
     if (status.mouse.inertia === false) return;
     const vx = touchVelocity.x;
@@ -359,7 +491,7 @@
     const dt = Math.max(now - lastWheelTime, 1);
     const ratio = Number(status.mouse.wheel_ratio || 1.5);
     const delta = Math.round((lastWheelY - y) * ratio);
-    if (delta) send({ type: 'wheel', delta });
+    if (delta) queueWheel(delta);
     wheelVelocity = 0.6 * ((lastWheelY - y) / dt) + 0.4 * wheelVelocity;
     lastWheelY = y;
     lastWheelTime = now;
@@ -373,6 +505,12 @@
     startWheelInertia();
   });
 
+  wheelbar.addEventListener('touchcancel', () => {
+    lastWheelY = null;
+    wheelVelocity = 0;
+    stopWheelInertia();
+  });
+
   function startWheelInertia() {
     if (status.mouse.inertia === false) return;
     let v = wheelVelocity;
@@ -382,7 +520,7 @@
       v *= 0.9;
       const delta = Math.round(v * 24);
       if (Math.abs(v) < 0.02) return stopWheelInertia();
-      if (delta) send({ type: 'wheel', delta });
+      if (delta) queueWheel(delta);
     }, 16);
   }
 
@@ -566,8 +704,24 @@
   });
 
   reconnectBtn.addEventListener('click', () => {
-    stopReconnect = false;
-    if (ws) ws.close();
+    if (recording) {
+      buttonHeld = false;
+      stopRecording();
+    }
+    stopReconnect = true;
+    clearTimeout(reconnectTimer);
+    const oldSocket = ws;
+    ws = null;
+    if (oldSocket) {
+      oldSocket.onopen = null;
+      oldSocket.onmessage = null;
+      oldSocket.onclose = null;
+      oldSocket.onerror = null;
+      try { oldSocket.close(); } catch (err) { /* ignore */ }
+    }
+    authed = false;
+    resetMoveQueue();
+    resetWheelQueue();
     closeDrawerPanel();
     connect();
   });

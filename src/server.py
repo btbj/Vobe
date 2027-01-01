@@ -238,7 +238,8 @@ class VobeServer:
             sens = float(self.cfg.get("mouse", {}).get("sensitivity", 1.0))
             dx = round(msg.get("dx", 0) * sens)
             dy = round(msg.get("dy", 0) * sens)
-            self.backend.move_relative(dx, dy)
+            if dx or dy:
+                self.backend.move_relative(dx, dy)
         elif mtype == "click":
             button = msg.get("button", "left")
             self.backend.click(button, bool(msg.get("double", False)))

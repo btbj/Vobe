@@ -87,6 +87,7 @@ class VobeDashboard:
         self._bootstrap_app = bootstrap_app
         self._show_event = show_event
         self._ui_events: queue.Queue[str] = queue.Queue()
+        self._log_queue: queue.Queue[str] = queue.Queue(maxsize=1000)
         self._tray: Any = None
         self._tray_thread: threading.Thread | None = None
         self._quitting = False
@@ -228,9 +229,15 @@ class VobeDashboard:
             pass
 
     def _drain_ui_events(self) -> None:
-        """主线程消费托盘菜单事件（pystray 回调运行在托盘线程，不能直接操作 Tk）。"""
+        """主线程消费托盘菜单事件与后台线程日志（不能跨线程直接操作 Tk）。"""
         if self._quitting:
             return
+        try:
+            while True:
+                message = self._log_queue.get_nowait()
+                self._append_log_main(message)
+        except queue.Empty:
+            pass
         try:
             while True:
                 action = self._ui_events.get_nowait()
@@ -1725,9 +1732,27 @@ class VobeDashboard:
                 pass
             self._tooltip = None
 
+    LOG_MAX_LINES = 400
+
     def append_log(self, message: str) -> None:
+        # 服务线程/托盘线程调用时只入队，由主线程定时消费，避免跨线程操作 Tk 引起卡顿。
+        if threading.current_thread() is not threading.main_thread():
+            try:
+                self._log_queue.put_nowait(message)
+            except queue.Full:
+                pass
+            return
+        self._append_log_main(message)
+
+    def _append_log_main(self, message: str) -> None:
         self.log_text.configure(state="normal")
         self.log_text.insert("end", f"[{time.strftime('%H:%M:%S')}] {message}\n")
+        try:
+            line_count = int(self.log_text.index("end-1c").split(".")[0])
+            if line_count > self.LOG_MAX_LINES:
+                self.log_text.delete("1.0", f"{line_count - self.LOG_MAX_LINES + 1}.0")
+        except Exception:
+            pass
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
@@ -1765,14 +1790,9 @@ class VobeDashboard:
             self.append_log("系统托盘图标已启用，关闭窗口将最小化到托盘")
         self.append_log("VOBE 服务与看板已启动，等待手机扫码连接。")
         self.root.after(800, self.poll_status)
-        self.root.after(800, self._debug_queue)
         self.root.after(150, self._drain_ui_events)
         self.root.after(250, self._poll_show_event)
         self.root.mainloop()
-
-    def _debug_queue(self) -> None:
-        self.append_log(f"状态队列长度={self._status_queue.qsize()} 状态键={list(self.status.keys())[:3]}")
-        self.root.after(1500, self._debug_queue)
 
 
 def run_dashboard() -> None:
