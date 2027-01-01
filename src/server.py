@@ -25,6 +25,9 @@ from .core.platform.factory import create_backend, default_wechat_hotkey
 from .core.rt_output import RealtimeAudioOutput
 from .version import APP_VERSION
 
+# 音频结束/持有者异常断线后，等待实时输出尾音播放完的最长时间（秒）
+AUDIO_DRAIN_TIMEOUT = 1.5
+
 
 class VobeServer:
     def __init__(self, cfg: dict, logger: logging.Logger):
@@ -323,19 +326,36 @@ class VobeServer:
                     })
                     return
             ended_id = self._audio_recording_id
-            self._audio_owner = None
-            self._audio_owner_peer = ""
-            self._audio_started_at = None
-            self._stop_audio_resources()
-            self._release_ime_for(client_key)
-            self.logger.info("音频结束: recording_id=%s", ended_id)
-            await self._send(ws, {
-                "type": "audio_ended",
-                "recording_id": ended_id,
-                "active": False,
-                "audio_state": self._audio_uplink_state(viewer_key=client_key),
-            })
-            await self._broadcast_audio_state("ended")
+            # 客户端在最后一个音频分片发送完成后才发 audio_end；先停录音器，
+            # 再等待实时输出把缓冲尾音解码播放完，最后才释放输入法语音热键。
+            try:
+                self.audio.stop()
+            except Exception:
+                self.logger.exception("停止录音器失败")
+            finish_ok = await self._await_audio_output_finish()
+            cleared = False
+            if self._audio_owner == client_key:
+                self._audio_owner = None
+                self._audio_owner_peer = ""
+                self._audio_started_at = None
+                self._release_ime_for(client_key)
+                cleared = True
+            self.logger.info(
+                "音频结束: recording_id=%s 输出收尾=%s",
+                ended_id, "完成" if finish_ok else "超时强制停止",
+            )
+            if not getattr(ws, "closed", False):
+                try:
+                    await self._send(ws, {
+                        "type": "audio_ended",
+                        "recording_id": ended_id,
+                        "active": False,
+                        "audio_state": self._audio_uplink_state(viewer_key=client_key),
+                    })
+                except Exception:
+                    self.logger.debug("发送 audio_ended 失败（连接可能已关闭）")
+            if cleared:
+                await self._broadcast_audio_state("ended")
         elif mtype == "ime_voice_start":
             if self._audio_owner not in (None, client_key) or self._ime_owner not in (None, client_key):
                 await self._send(ws, {
@@ -503,10 +523,33 @@ class VobeServer:
             self.audio.stop()
         except Exception:
             self.logger.exception("停止录音器失败")
+        self._stop_rt_output_only()
+
+    def _stop_rt_output_only(self) -> None:
         try:
             self.rt_output.stop()
         except Exception:
             self.logger.exception("停止实时音频输出失败")
+
+    async def _await_audio_output_finish(
+        self, timeout: float = AUDIO_DRAIN_TIMEOUT
+    ) -> bool:
+        """在线程池里等待实时输出收尾，避免阻塞事件循环；超时则强制停止。"""
+        loop = asyncio.get_running_loop()
+        try:
+            return await asyncio.wait_for(
+                loop.run_in_executor(None, self.rt_output.finish, timeout),
+                timeout=timeout + 2.0,
+            )
+        except asyncio.TimeoutError:
+            self.logger.warning("等待实时音频输出收尾超时，强制停止")
+        except Exception as exc:
+            self.logger.warning("等待实时音频输出收尾异常，强制停止: %s", exc)
+        try:
+            await loop.run_in_executor(None, self._stop_rt_output_only)
+        except Exception:
+            self.logger.exception("强制停止实时音频输出失败")
+        return False
 
     def _release_ime_for(self, client_key: int) -> bool:
         """只释放属于指定连接的语音热键，避免误释放其他会话。"""
@@ -517,21 +560,42 @@ class VobeServer:
         self._ime_owner = None
         return changed
 
-    def _cleanup_connection_state(self, client_key: int, reason: str) -> bool:
-        """连接断开/被替换时只清理该连接持有的录音与热键。"""
+    async def _cleanup_connection_state(
+        self, client_key: int, reason: str, drain: bool = True
+    ) -> bool:
+        """连接断开/被替换时只清理该连接持有的录音与热键。
+
+        正常断开（drain=True）会先等待实时输出尾音收尾（带超时兜底）再释放热键；
+        被新配对强制接管（drain=False）则立即停止以尽快让新使用者接管。
+        """
         changed = False
         if self._audio_owner == client_key:
             ended_id = self._audio_recording_id
-            self._audio_owner = None
-            self._audio_owner_peer = ""
-            self._audio_started_at = None
-            self._stop_audio_resources()
-            self._release_ime_for(client_key)
-            self.logger.info(
-                "音频持有连接断开(%s)，录音已停止并释放资源: recording_id=%s",
-                reason, ended_id,
-            )
-            changed = True
+            try:
+                self.audio.stop()
+            except Exception:
+                self.logger.exception("停止录音器失败")
+            if drain:
+                finish_ok = await self._await_audio_output_finish()
+                self.logger.info(
+                    "音频持有连接断开(%s)，等待输出收尾(%s): recording_id=%s",
+                    reason, "完成" if finish_ok else "超时强制停止", ended_id,
+                )
+            else:
+                self._stop_rt_output_only()
+                self.logger.info(
+                    "音频持有连接断开(%s)，已强制停止输出: recording_id=%s",
+                    reason, ended_id,
+                )
+            if self._audio_owner == client_key:
+                self._audio_owner = None
+                self._audio_owner_peer = ""
+                self._audio_started_at = None
+                self._release_ime_for(client_key)
+                changed = True
+            elif self._ime_owner == client_key:
+                self._release_ime_for(client_key)
+                changed = True
         elif self._ime_owner == client_key:
             self._release_ime_for(client_key)
             changed = True
@@ -552,7 +616,7 @@ class VobeServer:
                     except Exception:
                         pass
                 continue
-            if self._cleanup_connection_state(key, reason):
+            if await self._cleanup_connection_state(key, reason, drain=False):
                 changed = True
             target = self._ws_conns.get(key)
             if target is not None and not target.closed:
@@ -748,7 +812,9 @@ class VobeServer:
             self._ws_conns.pop(client_key, None)
             self._clients.pop(client_key, None)
             self._ws_count -= 1
-            changed = self._cleanup_connection_state(client_key, "disconnected")
+            changed = await self._cleanup_connection_state(
+                client_key, "disconnected", drain=True
+            )
             if self._ws_count == 0:
                 self._connect_started_at = None
                 self._restore_default_input()

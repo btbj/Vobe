@@ -43,11 +43,21 @@ class _FakeStream:
     def __init__(self):
         self.data = bytearray()
         self._lock = threading.Lock()
+        self.stop_count = 0
+        self.close_count = 0
+        self.stopped_at_bytes = None
 
     def write(self, chunk: bytes):
         with self._lock:
             self.data.extend(chunk)
         return len(chunk)
+
+    def stop(self):
+        self.stop_count += 1
+        self.stopped_at_bytes = len(self.data)
+
+    def close(self):
+        self.close_count += 1
 
 
 class RealtimeOutputIncrementalTests(unittest.TestCase):
@@ -91,6 +101,67 @@ class RealtimeOutputIncrementalTests(unittest.TestCase):
         self.assertGreater(out._frames, 0)
         self.assertEqual(out._bytes, produced)
         self.assertEqual(out._error, "")
+
+    def test_finish_drains_buffered_audio_before_stopping_stream(self):
+        seconds = 2
+        webm = _make_webm(seconds)
+        out = RealtimeAudioOutput(
+            {"rt_output_enabled": True, "output_device_keyword": "none"},
+            logging.getLogger("rt-output-test"),
+        )
+        live = _LiveAudioInput()
+        stream = _FakeStream()
+        out._running = True
+        out._live = live
+        out._stream = stream
+        # 分片全部已到达但解码线程尚未消费完，直接触发收尾
+        live.feed(webm)
+        th = threading.Thread(target=out._decode_loop, args=(stream, live), daemon=True)
+        out._thread = th
+        th.start()
+
+        ok = out.finish(timeout=3.0)
+        self.assertTrue(ok, "finish 应在超时前完成收尾")
+        self.assertFalse(th.is_alive())
+        self.assertEqual(stream.stop_count, 1)
+        self.assertEqual(stream.close_count, 1)
+        self.assertEqual(
+            stream.stopped_at_bytes,
+            len(stream.data),
+            "关闭输出流前必须已经写完缓冲中的全部音频",
+        )
+        expected = seconds * 48000 * 2
+        self.assertGreater(len(stream.data), expected * 0.9)
+        self.assertLess(len(stream.data), expected * 1.1)
+        self.assertEqual(out._error, "")
+        self.assertFalse(out.status()["running"])
+        self.assertEqual(out.status()["queued_bytes"], 0)
+
+    def test_finish_timeout_forces_stop_and_closes_stream(self):
+        out = RealtimeAudioOutput(
+            {"rt_output_enabled": True, "output_device_keyword": "none"},
+            logging.getLogger("rt-output-test"),
+        )
+        live = _LiveAudioInput()
+        stream = _FakeStream()
+        out._running = True
+        out._live = live
+        out._stream = stream
+        gate = threading.Event()
+
+        def stalled():
+            gate.wait(0.3)
+
+        th = threading.Thread(target=stalled, daemon=True)
+        out._thread = th
+        th.start()
+        ok = out.finish(timeout=0.05)
+        self.assertFalse(ok, "解码线程未退出时应返回收尾超时")
+        self.assertEqual(stream.stop_count, 1)
+        self.assertEqual(stream.close_count, 1)
+        self.assertFalse(out.status()["running"])
+        gate.set()
+        th.join(timeout=1)
 
     def test_feed_after_stop_is_ignored(self):
         out = RealtimeAudioOutput(

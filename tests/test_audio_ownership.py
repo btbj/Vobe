@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import unittest
 
 from src import auth, server
@@ -51,12 +52,28 @@ class FakeRt:
     def __init__(self):
         self.start_count = 0
         self.stop_count = 0
+        self.finish_count = 0
+        self.finish_result = True
+        self.finish_gate: threading.Event | None = None
+        self.finish_started = threading.Event()
+        self.events: list[str] = []
 
     def start(self):
         self.start_count += 1
 
     def stop(self):
         self.stop_count += 1
+        self.events.append("rt_stop")
+
+    def finish(self, timeout: float = 1.5):
+        self.finish_count += 1
+        self.finish_started.set()
+        if self.finish_gate is not None:
+            self.finish_gate.wait(timeout=2.0)
+        self.events.append("rt_finish")
+        if not self.finish_result:
+            self.stop()
+        return self.finish_result
 
 
 class FakeBackend:
@@ -64,12 +81,14 @@ class FakeBackend:
         self.held: list[str] = []
         self.released: list[str] = []
         self.pressed: list[str] = []
+        self.events: list[str] = []
 
     def hold_combo(self, combo: str):
         self.held.append(combo)
 
     def release_combo(self, combo: str):
         self.released.append(combo)
+        self.events.append(f"release_combo:{combo}")
 
     def press_combo(self, combo: str):
         self.pressed.append(combo)
@@ -155,10 +174,13 @@ class AudioOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(state["owner"])
 
         # 另一连接断开：不得停止当前持有者的录音
-        self.assertFalse(s._cleanup_connection_state(other_key, "disconnected"))
+        self.assertFalse(
+            await s._cleanup_connection_state(other_key, "disconnected")
+        )
         self.assertEqual(s._audio_owner, owner_key)
         self.assertEqual(s.audio.stop_count, 0)
         self.assertEqual(s.rt_output.stop_count, 0)
+        self.assertEqual(s.rt_output.finish_count, 0)
         state = s._audio_uplink_state(viewer_key=owner_key)
         self.assertTrue(state["active"])
         self.assertEqual(state["recording_id"], 1)
@@ -187,7 +209,9 @@ class AudioOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ended["active"])
         self.assertIsNone(s._audio_owner)
         self.assertEqual(s.audio.stop_count, 1)
-        self.assertEqual(s.rt_output.stop_count, 1)
+        # 正常结束走收尾 drain，而不是强制 stop
+        self.assertEqual(s.rt_output.finish_count, 1)
+        self.assertEqual(s.rt_output.stop_count, 0)
 
     async def test_owner_disconnect_releases_held_hotkey_and_audio_resources(self):
         s = make_server()
@@ -203,13 +227,16 @@ class AudioOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s._audio_owner, owner_key)
 
         # 持有者意外断线：清理录音资源并释放按住的热键
-        self.assertTrue(s._cleanup_connection_state(owner_key, "disconnected"))
+        self.assertTrue(
+            await s._cleanup_connection_state(owner_key, "disconnected")
+        )
         self.assertIsNone(s._audio_owner)
         self.assertIsNone(s._ime_owner)
         self.assertFalse(s._ime_held)
         self.assertEqual(s.backend.released, ["ctrl+win"])
         self.assertEqual(s.audio.stop_count, 1)
-        self.assertEqual(s.rt_output.stop_count, 1)
+        self.assertEqual(s.rt_output.finish_count, 1)
+        self.assertEqual(s.rt_output.stop_count, 0)
         state = s._audio_uplink_state(viewer_key=owner_key)
         self.assertFalse(state["active"])
         self.assertEqual(state["recording_id"], 0)
@@ -227,10 +254,12 @@ class AudioOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(err["code"], "audio_stale")
         self.assertEqual(s._audio_owner, key)
         self.assertEqual(s.audio.stop_count, 0)
+        self.assertEqual(s.rt_output.finish_count, 0)
 
         await send(s, ws, key, session, {"type": "audio_end", "recording_id": rid})
         self.assertIsNone(s._audio_owner)
         self.assertEqual(s.audio.stop_count, 1)
+        self.assertEqual(s.rt_output.finish_count, 1)
 
     async def test_new_pairing_rotates_code_and_evicts_old_owner(self):
         s = make_server(["222222", "333333"])
@@ -289,6 +318,64 @@ class AudioOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s._ime_owner, owner_key)
         self.assertTrue(s._ime_held)
         self.assertEqual(s.backend.released, [])
+
+    async def test_audio_end_waits_output_finish_before_releasing_hotkey(self):
+        s = make_server()
+        ws, key = add_conn(s, "owner")
+        session = authed_session(s)
+        s.rt_output.events = s.backend.events
+        s.rt_output.finish_gate = threading.Event()
+
+        await send(s, ws, key, session, {"type": "ime_voice_start", "label": "语音热键"})
+        await send(s, ws, key, session, {"type": "audio_start"})
+        self.assertTrue(s._ime_held)
+
+        end_task = asyncio.create_task(
+            send(s, ws, key, session, {"type": "audio_end", "recording_id": 1})
+        )
+        started = await asyncio.to_thread(s.rt_output.finish_started.wait, 1.0)
+        self.assertTrue(started, "audio_end 应触发实时输出收尾")
+        # 收尾期间仍持有录音归属与语音热键，尚未释放
+        self.assertEqual(s._audio_owner, key)
+        self.assertTrue(s._ime_held)
+        self.assertEqual(s._ime_owner, key)
+        self.assertEqual(s.backend.released, [])
+        self.assertNotIn("release_combo:ctrl+win", s.backend.events)
+
+        s.rt_output.finish_gate.set()
+        await asyncio.wait_for(end_task, timeout=2.0)
+        self.assertIsNone(s._audio_owner)
+        self.assertIsNone(s._ime_owner)
+        self.assertFalse(s._ime_held)
+        self.assertEqual(s.backend.released, ["ctrl+win"])
+        self.assertEqual(s.rt_output.finish_count, 1)
+        events = s.backend.events
+        self.assertLess(
+            events.index("rt_finish"),
+            events.index("release_combo:ctrl+win"),
+            "应先完成实时输出收尾，再释放语音热键",
+        )
+        self.assertEqual(ws.last("audio_ended")["recording_id"], 1)
+
+    async def test_owner_disconnect_finish_timeout_still_cleans_up(self):
+        s = make_server()
+        ws, key = add_conn(s, "owner")
+        session = authed_session(s)
+        s.rt_output.finish_result = False
+
+        await send(s, ws, key, session, {"type": "ime_voice_start", "label": "语音热键"})
+        await send(s, ws, key, session, {"type": "audio_start"})
+
+        self.assertTrue(
+            await s._cleanup_connection_state(key, "disconnected", drain=True)
+        )
+        self.assertEqual(s.rt_output.finish_count, 1)
+        self.assertEqual(s.rt_output.stop_count, 1)
+        self.assertIsNone(s._audio_owner)
+        self.assertIsNone(s._ime_owner)
+        self.assertFalse(s._ime_held)
+        self.assertEqual(s.backend.released, ["ctrl+win"])
+        self.assertFalse(s._audio_uplink_state()["active"])
 
     def test_audio_state_inactive_when_no_owner(self):
         s = make_server()

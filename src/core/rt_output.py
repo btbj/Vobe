@@ -252,6 +252,56 @@ class RealtimeAudioOutput:
         if was_running:
             self._logger.info("实时输出已停止: frames=%d bytes=%d", self._frames, self._bytes)
 
+    def finish(self, timeout: float = 1.5) -> bool:
+        """收尾：通知输入流 EOF，等待解码线程把已缓冲分片全部解码播放后再关闭输出。
+
+        与 stop() 的区别：finish() 在收尾期间保持 _running=True，解码循环会读完
+        _LiveAudioInput 中剩余字节、flush 重采样器并写完最后一帧，随后由 PortAudio
+        的 stop() 等待设备缓冲播放完成；超过 timeout 仍未结束则退化为强制 stop()。
+        """
+        with self._cond:
+            live = self._live
+            thread = self._thread
+            was_running = self._running
+        if live is None and thread is None:
+            self.stop()
+            return True
+        if live is not None:
+            live.close_input()
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=max(0.1, float(timeout)))
+            if thread.is_alive():
+                self._logger.warning("实时输出收尾超时（%.1fs），强制停止", timeout)
+                self.stop()
+                return False
+        stream = None
+        drained = False
+        with self._cond:
+            # 并发 stop()/新会话接管时状态已被替换，不再重复关闭他人的流
+            if self._live is live and self._thread is thread:
+                self._running = False
+                self._live = None
+                self._thread = None
+                self._cond.notify_all()
+                stream = self._stream
+                self._stream = None
+                drained = True
+        if stream is not None:
+            try:
+                # Pa_StopStream 会等待 PortAudio 设备缓冲中的尾音播放完
+                stream.stop()
+            except Exception:
+                pass
+            try:
+                stream.close()
+            except Exception:
+                pass
+        if drained and was_running:
+            self._logger.info(
+                "实时输出收尾完成: frames=%d bytes=%d", self._frames, self._bytes
+            )
+        return drained
+
     def feed(self, data: bytes) -> None:
         """接收一个 WebM/Opus 分片，立即交给流式解码线程。"""
         if not data:
