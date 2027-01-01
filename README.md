@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/btbj/Vobe?display_name=tag)](https://github.com/btbj/Vobe/releases)
-[![Release workflow](https://github.com/btbj/Vobe/actions/workflows/release.yml/badge.svg)](https://github.com/btbj/Vobe/actions/workflows/release.yml)
+[![CI](https://github.com/btbj/Vobe/actions/workflows/build.yml/badge.svg)](https://github.com/btbj/Vobe/actions/workflows/build.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](requirements.txt)
 
 > **把手机变成电脑的无线麦克风、触控板和快捷键面板。** 扫码即用，音频只在局域网内流转；VOBE 不做语音识别，出字交给你电脑上已经装好的输入法。
