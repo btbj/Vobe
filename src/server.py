@@ -38,7 +38,7 @@ class VobeServer:
         if not self._permission_ok:
             logger.warning("平台注入权限未就绪（%s）: %s", self.backend.platform_name, self._permission_message)
         self.audio = AudioRecorder(
-            save_enabled=bool(cfg["audio"].get("save_enabled", True)),
+            save_enabled=bool(cfg["audio"].get("save_enabled", False)),
             save_dir=config.BASE_DIR / cfg["audio"].get("save_path", "recordings"),
             logger=logger,
         )
@@ -374,6 +374,22 @@ class VobeServer:
             raise
         self.logger.info("配对码已更换（已连接会话保持，新连接需使用新配对码）")
         return new_code
+
+    def set_save_enabled(self, enabled: bool) -> bool:
+        """调试用热切换音频本地落盘，立即更新运行时并写回 config.json。"""
+        enabled = bool(enabled)
+        audio_cfg = self.cfg.setdefault("audio", {})
+        old = bool(audio_cfg.get("save_enabled", False))
+        self.audio.set_save_enabled(enabled)
+        audio_cfg["save_enabled"] = enabled
+        try:
+            config.save_config(self.cfg)
+        except Exception:
+            audio_cfg["save_enabled"] = old
+            self.audio.set_save_enabled(old)
+            raise
+        self.logger.info("音频本地落盘已%s", "开启（下一次收音写入）" if enabled else "关闭")
+        return enabled
 
     def _discovery_info(self) -> dict[str, Any]:
         return {

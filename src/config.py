@@ -76,7 +76,7 @@ DEFAULT_CONFIG = {
         "format": "webm_opus",
         "sample_rate": 16000,
         "channels": 1,
-        "save_enabled": True,
+        "save_enabled": False,
         "save_path": "recordings",
         "max_buffer_seconds": 0.6,
         "output_device_keyword": _DEFAULT_OUTPUT_KEYWORD,

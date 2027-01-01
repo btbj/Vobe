@@ -18,6 +18,8 @@ async def main() -> None:
     # 自检不触碰真实设备：不切换默认麦克风、不打开虚拟声卡输出
     cfg["audio"]["auto_switch_input"] = False
     cfg["audio"]["rt_output_enabled"] = False
+    # 调试落盘默认关闭，自检显式开启以验证音频分片保存链路。
+    cfg["audio"]["save_enabled"] = True
     import logging
 
     logger = logging.getLogger("vobe-selftest")

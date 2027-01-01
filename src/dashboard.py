@@ -384,7 +384,7 @@ class VobeDashboard:
         grid.columnconfigure((0, 1), weight=1)
         self.sensitivity_label = self._config_row(grid, 0, 0, "鼠标灵敏度", "范围 0.2 - 3.0", "gauge")
         self.hotkey_label = self._hotkey_row(grid, 0, 1)
-        self.save_label = self._config_row(grid, 1, 0, "音频本地落盘", "./recordings/", "save")
+        self.save_label = self._save_row(grid, 1, 0)
         self.device_label = self._config_row(grid, 1, 1, "默认麦克风切换", "一期默认关闭", "mic")
 
     def _metric_card(self, parent: tk.Frame, col: int, title: str,
@@ -428,6 +428,70 @@ class VobeDashboard:
                          font=(FONT_MONO, 11, "bold"))
         value.pack(anchor="e")
         return value
+
+    def _save_row(self, parent: tk.Frame, row: int, col: int) -> tk.Label:
+        """快捷配置区：音频本地落盘调试开关（默认关闭，仅调试时手动开启）。"""
+        card = tk.Frame(parent, bg=COLORS["panel"], highlightbackground=COLORS["border"],
+                        highlightthickness=1, padx=12, pady=9)
+        card.grid(row=row, column=col, sticky="nsew",
+                  pady=(0, 8) if row == 0 else 0, padx=(0, 10) if col == 0 else 0)
+        head = tk.Frame(card, bg=COLORS["panel"])
+        head.pack(anchor="w", fill="x")
+        ic = self._icon(head, "save", 13, COLORS["text_secondary"], COLORS["panel"])
+        ic.pack(side="left", padx=(0, 6))
+        tk.Label(head, text="音频本地落盘", bg=COLORS["panel"], fg=COLORS["text"],
+                 font=(FONT_SANS, 11)).pack(side="left")
+        self.save_btn = tk.Button(
+            head, text="开启落盘", command=self.toggle_save, bg=COLORS["hover"],
+            fg=COLORS["cyan"], activebackground=COLORS["hover"], activeforeground=COLORS["cyan"],
+            relief="flat", bd=0, padx=8, pady=1, cursor="hand2", font=(FONT_SANS, 9))
+        self.save_btn.pack(side="right")
+        self.save_hint = tk.Label(card, text="调试用 · 默认关闭", bg=COLORS["panel"],
+                                  fg=COLORS["text_secondary"], font=(FONT_SANS, 9))
+        self.save_hint.pack(anchor="w", pady=(3, 0))
+        value = tk.Label(card, text="已关闭", bg=COLORS["panel"], fg=COLORS["text_disabled"],
+                         font=(FONT_MONO, 11, "bold"))
+        value.pack(anchor="e")
+        return value
+
+    def _apply_save_enabled_ui(self, enabled: bool) -> None:
+        """同步“音频本地落盘”卡片的按钮、提示与状态文字。"""
+        if enabled:
+            self.save_label.configure(text="已开启", fg=COLORS["amber"])
+            self.save_hint.configure(text=f"调试落盘 · 写入 {self.cfg.get('audio', {}).get('save_path', 'recordings')}/")
+            self.save_btn.configure(text="关闭落盘", fg=COLORS["red"], activeforeground=COLORS["red"])
+        else:
+            self.save_label.configure(text="已关闭", fg=COLORS["text_disabled"])
+            self.save_hint.configure(text="调试用 · 默认关闭")
+            self.save_btn.configure(text="开启落盘", fg=COLORS["cyan"], activeforeground=COLORS["cyan"])
+
+    def toggle_save(self) -> None:
+        """调试开关：热切换音频本地落盘并写入 config.json，不重启服务。"""
+        current = bool(self.cfg.get("audio", {}).get("save_enabled", False))
+        target = not current
+        try:
+            if self._server is not None:
+                enabled = self._server.set_save_enabled(target)
+            else:
+                audio_cfg = self.cfg.setdefault("audio", {})
+                audio_cfg["save_enabled"] = target
+                config.save_config(self.cfg)
+                enabled = target
+        except Exception as exc:
+            self.append_log(f"切换音频本地落盘失败: {exc}")
+            return
+        self.cfg.setdefault("audio", {})["save_enabled"] = enabled
+        self._save_enabled_override = enabled
+        if isinstance(self.status, dict):
+            audio_status = self.status.setdefault("audio", {})
+            if isinstance(audio_status, dict):
+                audio_status["save_enabled"] = enabled
+        self._apply_save_enabled_ui(enabled)
+        if enabled:
+            save_path = self.cfg.get("audio", {}).get("save_path", "recordings")
+            self.append_log(f"调试落盘已开启：下一次开始收音时写入 {save_path}/；调试结束请手动关闭")
+        else:
+            self.append_log("音频本地落盘已关闭（仅实时输出与上行统计）")
 
     _DRIVER_STATES = {
         "ready": (COLORS["green"], "已就绪"),
@@ -1005,7 +1069,14 @@ class VobeDashboard:
         hotkey_text = self._describe_hotkey(ime)
         self.hotkey_label.configure(text=hotkey_text,
                                     fg=COLORS["text_disabled"] if hotkey_text == "未启用" else COLORS["cyan"])
-        self.save_label.configure(text="已开启" if self.status.get("audio", {}).get("save_enabled") else "已关闭")
+        save_enabled = bool(self.status.get("audio", {}).get("save_enabled"))
+        override = getattr(self, "_save_enabled_override", None)
+        if override is not None:
+            if save_enabled == override:
+                self._save_enabled_override = None
+            else:
+                save_enabled = override
+        self._apply_save_enabled_ui(save_enabled)
         default_input = self.status.get("default_input", {})
         if default_input.get("switched"):
             self.device_label.configure(text="已切换", fg=COLORS["green"])
