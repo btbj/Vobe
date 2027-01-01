@@ -3,7 +3,7 @@
 
 只检测当前操作系统所需的虚拟声卡组件（Windows VB-Cable / macOS BlackHole /
 Linux PulseAudio 虚拟 sink）；其他平台不参与看板展示。检测结果供
-``/api/status`` 的 ``audio_driver`` 字段与电脑端看板「本地驱动」卡片使用。
+``/api/local/status`` 的 ``audio_driver`` 字段与电脑端看板「本地驱动」卡片使用。
 
 状态机：
 - ready：期望端点全部匹配；

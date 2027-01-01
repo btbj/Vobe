@@ -860,24 +860,31 @@ class VobeServer:
                 await self._broadcast_audio_state("owner_disconnected")
         return ws
 
-    async def status_handler(self, request: web.Request) -> web.Response:
-        uptime = ""
-        if self._connect_started_at:
-            elapsed = int(time.time() - self._connect_started_at)
-            uptime = f"{elapsed // 3600:02d}:{(elapsed % 3600) // 60:02d}:{elapsed % 60:02d}"
-        payload = {
+    def _status_uptime(self) -> str:
+        if not self._connect_started_at:
+            return ""
+        elapsed = int(time.time() - self._connect_started_at)
+        return f"{elapsed // 3600:02d}:{(elapsed % 3600) // 60:02d}:{elapsed % 60:02d}"
+
+    def _public_status_payload(self) -> dict[str, Any]:
+        """手机端与基础健康检查可见的精简状态；不包含本机路径、诊断和连接明细。"""
+        audio_cfg = self.cfg.get("audio", {}) or {}
+        mouse_cfg = self.cfg.get("mouse", {}) or {}
+        ime_cfg = self.cfg.get("ime", {}) or {}
+        default_input = self._default_input_state()
+        return {
             "version": APP_VERSION,
             "platform": self.backend.platform_name,
             "platform_display": self.backend.display_name,
-            "platform_permission": {
-                "ok": self._permission_ok,
-                "message": self._permission_message,
-            },
-            "host": self.cfg["host"],
-            "port": self.cfg["port"],
             "title": self.cfg["web"].get("title", "VOBE"),
+            "connected": self._ws_count,
+            "session_uptime": self._status_uptime(),
             "audio": {
-                **self.cfg["audio"],
+                "format": audio_cfg.get("format", "webm_opus"),
+                "sample_rate": audio_cfg.get("sample_rate", 16000),
+                "channels": audio_cfg.get("channels", 1),
+                "save_enabled": bool(audio_cfg.get("save_enabled", False)),
+                "rt_output_enabled": bool(audio_cfg.get("rt_output_enabled", True)),
                 "stats": self.audio.stats(),
                 "rt_output": self.rt_output.status(),
                 "level": {
@@ -886,15 +893,48 @@ class VobeServer:
                 },
             },
             "audio_uplink": self._audio_uplink_state(),
+            "default_input": {
+                "enabled": bool(default_input.get("enabled", False)),
+                "switched": bool(default_input.get("switched", False)),
+            },
+            "mouse": {
+                "sensitivity": mouse_cfg.get("sensitivity", 1.0),
+                "wheel_ratio": mouse_cfg.get("wheel_ratio", 1.5),
+                "inertia": bool(mouse_cfg.get("inertia", True)),
+            },
+            "shortcuts": list(self.cfg["web"].get("shortcuts", []) or []),
+            "ime": {
+                "voice_trigger": ime_cfg.get("voice_trigger", "off"),
+                "voice_mode": ime_cfg.get("voice_mode", "hold"),
+                "voice_hotkey": ime_cfg.get("voice_hotkey", ""),
+            },
+        }
+
+    async def status_handler(self, request: web.Request) -> web.Response:
+        """公开精简状态：手机页面与基础健康检查使用，不含配对码与本机诊断信息。"""
+        return web.json_response(self._public_status_payload())
+
+    async def local_status_handler(self, request: web.Request) -> web.Response:
+        """本机看板专用完整状态；仅允许 localhost 访问。"""
+        if not self._is_local_request(request):
+            raise web.HTTPForbidden(text="仅本机可访问")
+        payload = self._public_status_payload()
+        audio_cfg = self.cfg.get("audio", {}) or {}
+        payload["audio"].update({
+            "output_device_keyword": audio_cfg.get("output_device_keyword", ""),
+            "input_device_keyword": audio_cfg.get("input_device_keyword", ""),
+        })
+        payload["default_input"] = self._default_input_state()
+        has_cert = self._cert_pair is not None
+        payload.update({
+            "pair_code": str(self.cfg.get("pair_code", "")),
+            "platform_permission": {
+                "ok": self._permission_ok,
+                "message": self._permission_message,
+            },
+            "host": self.cfg["host"],
+            "port": self.cfg["port"],
             "audio_routing": self._audio_routing_state(),
-            "config_path": str(config.CONFIG_PATH),
-            "base_dir": str(config.BASE_DIR),
-            "mouse": self.cfg["mouse"],
-            "shortcuts": self.cfg["web"].get("shortcuts", []),
-            "ime": self.cfg["ime"],
-            "connected": self._ws_count,
-            "clients": list(self._clients.values()),
-            "default_input": self._default_input_state(),
             "audio_driver": self.driver_status(),
             "discovery": {
                 "enabled": self._discovery.enabled,
@@ -902,35 +942,34 @@ class VobeServer:
             },
             "last_instruction": self._last_instruction,
             "last_instruction_time": self._last_instruction_time,
-            "session_uptime": uptime,
             "lan_ip": self._lan_ip(),
-            "https_enabled": self._cert_pair is not None,
-            "cert_error": self._cert_error,
-            "cert_debug": self._cert_debug,
-            "server_id": id(self),
-            "cert_dir": str(config.CERT_DIR),
-            "cert_pair": [str(p) for p in self._cert_pair] if self._cert_pair else None,
+            "https_enabled": has_cert,
+            "has_cert": has_cert,
             "tls_bound": self._tls_bound,
-            "startup_log": self._startup_log,
+            "cert_error": self._cert_error,
             "startup_error": self._startup_error,
-            "entry_marks": self._entry_marks,
-        }
-        # 配对码只对看板本机（localhost）返回；远程页面必须通过扫码 URL 携带的一次性配对码鉴权，
-        # 成功配对后服务端立即轮换，旧码/旧二维码失效。
-        if self._is_local_request(request):
-            payload["pair_code"] = str(self.cfg.get("pair_code", ""))
+        })
         return web.json_response(payload)
 
     async def debug_handler(self, request: web.Request) -> web.Response:
+        """深度调试信息；仅允许 localhost 访问。"""
+        if not self._is_local_request(request):
+            raise web.HTTPForbidden(text="仅本机可访问")
         return web.json_response({
             "server_id": id(self),
             "pid": os.getpid(),
             "tls_bound": self._tls_bound,
             "https_enabled": self._cert_pair is not None,
+            "has_cert": self._cert_pair is not None,
             "startup_log": self._startup_log,
             "startup_error": self._startup_error,
             "entry_marks": self._entry_marks,
             "cert_pair": [str(p) for p in self._cert_pair] if self._cert_pair else None,
+            "cert_dir": str(config.CERT_DIR),
+            "cert_debug": list(self._cert_debug),
+            "config_path": str(config.CONFIG_PATH),
+            "base_dir": str(config.BASE_DIR),
+            "clients": list(self._clients.values()),
             "module": __name__,
             "frozen": bool(getattr(sys, "frozen", False)),
             "meipass": getattr(sys, "_MEIPASS", None),
@@ -952,6 +991,7 @@ class VobeServer:
         app.router.add_get("/", self.index_handler)
         app.router.add_get("/ws", self.ws_handler)
         app.router.add_get("/api/status", self.status_handler)
+        app.router.add_get("/api/local/status", self.local_status_handler)
         app.router.add_get("/api/debug", self.debug_handler)
         app.router.add_static("/static", path=config.STATIC_DIR, name="static")
         app.on_startup.append(self._on_startup)

@@ -506,7 +506,7 @@ class VobeDashboard:
     @staticmethod
     def _format_audio_routing(routing: dict[str, Any] | None,
                               audio_cfg: dict[str, Any] | None) -> tuple[str, str]:
-        """把 /api/status 的 audio_routing 转成看板两列文案。
+        """把 /api/local/status 的 audio_routing 转成看板两列文案。
 
         - 输出设备：优先实时输出已解析到的真实设备名，未启动时显示配置关键字并标注状态；
         - 输入法麦克风：优先系统当前默认输入（输入法实际取音来源），读取失败回退配置关键字。
@@ -1190,7 +1190,7 @@ class VobeDashboard:
                 data: dict[str, Any] = {}
                 last_error = None
                 for scheme in ("http", "https"):
-                    url = f"{scheme}://127.0.0.1:{self.cfg['port']}/api/status"
+                    url = f"{scheme}://127.0.0.1:{self.cfg['port']}/api/local/status"
                     try:
                         async with session.get(url, timeout=3, ssl=False) as resp:
                             data = await resp.json()
@@ -1575,11 +1575,10 @@ class VobeDashboard:
             "开启后在局域网周期广播服务信息；灰态为未启用，黄态为开启但广播异常。",
             ["windows", "macos", "linux"], "broadcast")
 
-        cert_error = str(st.get("cert_error") or "").strip()
-        cert_pair = st.get("cert_pair")
+        has_cert = bool(st.get("has_cert"))
         if cert_error:
             cert_state, cert_value = "error", "证书生成失败"
-        elif cert_pair:
+        elif has_cert:
             cert_state, cert_value = "ok", "证书已生成"
         elif https:
             cert_state, cert_value = "warn", "证书缺失"
@@ -1589,11 +1588,11 @@ class VobeDashboard:
             cert_error or "检查 certs 目录下证书与私钥是否生成；红态多为目录不可写或 cryptography 依赖未入包。",
             ["windows", "macos", "linux"], "certificate")
 
-        if cert_pair and not st.get("tls_bound"):
+        if has_cert and not st.get("tls_bound"):
             tls_state, tls_value = "error", "TLS 未绑定"
         elif st.get("tls_bound"):
             tls_state, tls_value = "ok", "TLS 已绑定"
-        elif cert_pair:
+        elif has_cert:
             tls_state, tls_value = "warn", "等待绑定"
         else:
             tls_state, tls_value = "off", "未启用 TLS"

@@ -37,15 +37,39 @@ async def main() -> None:
 
     async with ClientSession() as session:
         async with session.get(f"{base}/api/status") as resp:
+            public = await resp.json()
+            assert public["version"]
+            assert public["shortcuts"]
+            assert "wheel_ratio" in public["mouse"]
+            assert "default_input" in public and "audio_uplink" in public
+            assert "level" in public["audio"] and "rt_output" in public["audio"]
+            assert public["audio_uplink"]["active"] is False
+            for key in (
+                "pair_code", "audio_routing", "audio_driver", "platform_permission",
+                "config_path", "base_dir", "startup_log", "entry_marks", "cert_debug", "clients",
+            ):
+                assert key not in public, f"公开状态不应包含 {key}"
+            print("OK 公开状态接口:", public["platform"])
+
+        async with session.get(f"{base}/api/local/status") as resp:
             status = await resp.json()
             assert status["pair_code"] == cfg["pair_code"]
             assert status["shortcuts"]
             assert "wheel_ratio" in status["mouse"]
-            assert "clients" in status and "default_input" in status and "discovery" in status
-            assert "level" in status["audio"]
-            assert "rt_output" in status["audio"]
+            assert "default_input" in status and "discovery" in status
+            assert "audio_routing" in status and "audio_driver" in status
+            assert "level" in status["audio"] and "rt_output" in status["audio"]
             assert status["audio_uplink"]["active"] is False
-            print("OK 状态接口:", status["platform"])
+            assert isinstance(status.get("has_cert"), bool)
+            for key in ("clients", "config_path", "base_dir", "cert_pair", "startup_log", "entry_marks", "cert_debug"):
+                assert key not in status, f"本机状态不应包含调试字段 {key}"
+            print("OK 本机状态接口:", status["platform"])
+
+        async with session.get(f"{base}/api/debug") as resp:
+            debug = await resp.json()
+            assert "config_path" in debug and "base_dir" in debug
+            assert "clients" in debug and "cert_debug" in debug and "entry_marks" in debug
+            print("OK 本机调试接口")
 
         async with session.ws_connect(f"{base}/ws") as ws:
             await ws.send_str(json.dumps({"type": "auth", "code": "wrong"}))
@@ -64,7 +88,7 @@ async def main() -> None:
             print("OK 配置查询包含默认麦克风状态")
 
             await ws.send_str(json.dumps({"type": "ime_voice_start", "label": "语音热键：未启用"}))
-            async with session.get(f"{base}/api/status") as resp:
+            async with session.get(f"{base}/api/local/status") as resp:
                 st = await resp.json()
             assert st["last_instruction"] == "语音热键：未启用", st["last_instruction"]
             print("OK 语音热键标签写入最近指令")

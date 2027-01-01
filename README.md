@@ -106,7 +106,7 @@
 ### 安全与网络
 
 - 仅局域网直连，**不做云端中继、不做异地控制**；
-- 6 位随机配对码鉴权（首次启动生成并持久化，支持看板一键更换），鉴权通过前拒绝一切指令与音频；扫码二维码携带一次性 `?code=<6位码>`，成功配对后服务端立即轮换配对码并关闭旧的已鉴权会话，旧码与旧二维码随即失效（`security.rotate_pair_code_after_pairing`，默认开启）；`/api/status` 仅对本机看板返回 `pair_code`，远程手机页面无法读取当前配对码；
+- 6 位随机配对码鉴权（首次启动生成并持久化，支持看板一键更换），鉴权通过前拒绝一切指令与音频；扫码二维码携带一次性 `?code=<6位码>`，成功配对后服务端立即轮换配对码并关闭旧的已鉴权会话，旧码与旧二维码随即失效（`security.rotate_pair_code_after_pairing`，默认开启）；公开的 `/api/status` 不返回 `pair_code`，配对码与本机诊断信息只在本机可访问的 `/api/local/status` 返回，远程手机页面无法读取当前配对码；`/api/debug` 仅限本机访问；
 - 自动生成自签 HTTPS 证书并绑定 TLS（浏览器麦克风需要安全上下文），状态接口与自检可查 TLS 状态；
 - 可选 UDP 局域网发现（默认关闭）、可选 `security.allowed_origins` 白名单。
 
@@ -363,7 +363,11 @@ VOBE 采用「平台默认配置 + 用户覆盖」的分层配置，仓库与发
 | `dashboard.selfcheck_collapsed` | `true` | 看板启动时链路自检抽屉是否折叠 |
 | `log_level` | `INFO` | 日志级别 |
 
-`/api/status` 会返回当前生效的版本号、平台、权限、音频统计、连接列表、默认麦克风状态、驱动状态、`audio_routing`（`output_keyword` / `output_device` / `output_running` / `output_enabled` / `output_error` / `input_keyword` / `current_input` / `input_switched` / `auto_switch_input`）、`config_path` 与 `base_dir`，排查问题时可先看它。其中 `audio_routing.current_input` 是系统当前默认录音端（输入法实际采音来源），`output_device` 是实时输出实际解析到的设备名，两者与看板「实时链路监控」底部的两列音频去向一一对应。
+状态接口分为三层：
+
+- `GET /api/status`（公开精简）：供手机页面与基础健康检查使用，返回 `version` / `platform` / `platform_display` / `title` / `connected` / `session_uptime` / `audio_uplink` / `default_input`（仅 `enabled`、`switched`）/ `mouse`（仅 `sensitivity`、`wheel_ratio`、`inertia`）/ `shortcuts` / `ime`（仅 `voice_trigger`、`voice_mode`、`voice_hotkey`）以及白名单化的 `audio` 运行字段（`format` / `sample_rate` / `channels` / `save_enabled` / `rt_output_enabled` / `stats` / `rt_output` / `level`）。不包含 `pair_code`、本机路径、连接明细和诊断信息。
+- `GET /api/local/status`（仅本机看板）：在公开字段基础上增加 `pair_code`、`platform_permission`、`host`、`port`、`audio_routing`（`output_keyword` / `output_device` / `output_running` / `output_enabled` / `output_error` / `input_keyword` / `current_input` / `input_switched` / `auto_switch_input`）、`audio_driver`、`discovery`、`last_instruction` / `last_instruction_time`、`lan_ip`、`https_enabled`、`has_cert`、`tls_bound`、`cert_error`、`startup_error`，并在 `audio` 中附加设备关键字与完整的 `default_input` 状态。非 localhost 请求返回 403。其中 `audio_routing.current_input` 是系统当前默认录音端（输入法实际采音来源），`output_device` 是实时输出实际解析到的设备名，两者与看板「实时链路监控」底部的两列音频去向一一对应。
+- `GET /api/debug`（仅本机）：深度排查用，包含 `config_path`、`base_dir`、`cert_dir`、`cert_pair`、`cert_debug`、`clients`、`startup_log`、`startup_error`、`entry_marks`、`server_id`、`pid`、`module`、`frozen`、`meipass`、`module_file` 等；非 localhost 请求返回 403。
 
 ---
 
