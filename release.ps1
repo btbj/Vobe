@@ -7,7 +7,7 @@
     1. 校验工作区（允许运行期改写的 config.json 为脏）、当前分支 main、未落后远端
     2. 本地单测门禁：python -m unittest discover -s tests -q
     3. 计算版本号（-Version 指定，或在 src/version.py 的 APP_VERSION 上补丁号 +1）
-    4. 写入 src/version.py，并同步更新 README.md 当前版本信息块 -> 提交 -> 打 tag v<version>
+    4. 写入 src/version.py，并同步更新 README.md / README.zh-CN.md 当前版本信息块 -> 提交 -> 打 tag v<version>
     5. 推送到 GitHub（github）与码云（origin）两个远程
     6. GitHub Actions 的 release.yml 自动构建 Windows / Linux / macOS(arm64+x64)
        并发布 GitHub Release（三端产物仅托管在 GitHub Release，不再镜像附件到码云）
@@ -228,8 +228,8 @@ if ($LASTEXITCODE -eq 0) { Fail "tag $tag 已存在，请换一个版本号（�
 if ($DryRun) {
     Write-Step "DryRun 模式：以下动作不会真正执行"
     Write-Host "  1) python tools/set_version.py $newVersion"
-    Write-Host "  2) python tools/update_readme_release.py $newVersion"
-    Write-Host "  3) git add src/version.py README.md && git commit -m `"chore(release): $tag`"（不带 [skip ci]）"
+    Write-Host "  2) python tools/update_readme_release.py $newVersion（同步更新 README.md 与 README.zh-CN.md）"
+    Write-Host "  3) git add src/version.py README.md README.zh-CN.md && git commit -m `"chore(release): $tag`"（不带 [skip ci]）"
     Write-Host "  4) git tag $tag"
     Write-Host "  5) git push $RemoteGitee main + tag；git push $RemoteGithub main + tag"
     Write-Host "  6) GitHub Actions release.yml 自动打包三平台并发布 GitHub Release"
@@ -242,15 +242,15 @@ Write-Step "写入版本号并同步更新 README"
 & $pyExe @pyPre (Join-Path $Repo "tools\set_version.py") $newVersion
 if ($LASTEXITCODE -ne 0) { Fail "写入 src/version.py 失败。" }
 & $pyExe @pyPre (Join-Path $Repo "tools\update_readme_release.py") $newVersion
-if ($LASTEXITCODE -ne 0) { Fail "更新 README.md 失败。" }
-& $git add src/version.py README.md
+if ($LASTEXITCODE -ne 0) { Fail "更新 README 失败。" }
+& $git add src/version.py README.md README.zh-CN.md
 & $git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
     # 不能带 [skip ci]：skip 指令会连带跳过指向该提交的 tag 推送，导致 release.yml 不启动
     & $git -c user.name="Vobe Developer" -c user.email="vobe@localhost" commit -m "chore(release): $tag" | Out-Null
-    Write-Ok "已提交 src/version.py 与 README.md -> $newVersion"
+    Write-Ok "已提交 src/version.py 与两个 README -> $newVersion"
 } else {
-    Write-Ok "src/version.py 与 README.md 已是 $newVersion，无需新提交"
+    Write-Ok "src/version.py 与两个 README 已是 $newVersion，无需新提交"
 }
 
 & $git tag $tag

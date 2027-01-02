@@ -294,12 +294,12 @@ jobs:
           git config user.email "release-bot@users.noreply.github.com"
           python3 tools/set_version.py "$VERSION"
           python3 tools/update_readme_release.py "$VERSION"
-          if ! git diff --quiet -- src/version.py README.md; then
-            git add src/version.py README.md
+          if ! git diff --quiet -- src/version.py README.md README.zh-CN.md; then
+            git add src/version.py README.md README.zh-CN.md
             git commit -m "chore(release): v${VERSION} [skip ci]"
             git push origin HEAD:main
           else
-            echo "src/version.py 与 README.md 已是 v${VERSION}，无需回写"
+            echo "src/version.py 与 README 文件已是 v${VERSION}，无需回写"
           fi
 
   # ---------- 6. 汇总 ----------
