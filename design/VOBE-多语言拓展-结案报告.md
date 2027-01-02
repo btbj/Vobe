@@ -202,7 +202,7 @@ VOBE 多语言拓展以 **简体中文（`zh-CN`）+ 英文（`en-US`）** 为�
 | 2027-01-02 | M0–M4 多语言拓展依次实施并通过验收；英文审校、门禁脚本、64 张截图矩阵、文档/原型回写完成 | 验收记录 §1–§20；全量单测 193 项 |
 | 2027-01-02 | 语言解析默认回退由 `zh-CN` 调整为 `en-US`；`auto` 下仅系统主语言为 `zh*` 时优先 `zh-CN`；显式配置优先；缺键与内置兜底同步 `en-US` 优先 | 计划书 §0/§3.1/§3.4/§3.7/§7.1/§8/§9/§10/§11；设计系统 §10.5；验收清单 §5.1；README `locale` 行；验收记录 §21；全量单测 194 项 |
 | 2027-01-02 | 结案收尾：重新打包 `dist/VOBE.exe`；提交 `19b905b` 并推送至 GitHub 与码云；打包前复跑 `compileall`、i18n 门禁、`node --check` 与 194 项单测 | 本报告 §3.3、§6、§9、§10 同步更新；仓库工作区干净，GitHub/码云 `main` 均指向 `19b905b` |
-| 2027-01-02 | CI 跨平台修复与设计文档入库：`test_i18n_m1.py` 三端兼容改造；`design/` 迁入仓库并把 `test_i18n_m4.py` 的 `DESIGN` 改为 `ROOT / "design"`；`test_audio_ownership.py` 固定 `zh-CN` 并新增 `message_code` 结构化断言；计划书 §7.2/§7.3/§11、验收记录 §22、本报告 §1/§8/§10/§11 同步更新 | 全量单测由 194 项增至 195 项；本地 Windows 195 项通过；`design/` 17 个文件纳入 Git；GitHub Actions run #35 的 Ubuntu 失败根因全部处理（详见第 11 节与验收记录 §22） |
+| 2027-01-02 | CI 跨平台修复与设计文档入库：`test_i18n_m1.py` 三端兼容改造；`design/` 迁入仓库并把 `test_i18n_m4.py` 的 `DESIGN` 改为 `ROOT / "design"`；`test_audio_ownership.py` 固定 `zh-CN` 并新增 `message_code` 结构化断言；计划书 §7.2/§7.3/§11、验收记录 §22、本报告 §1/§8/§10/§11 同步更新 | 全量单测由 194 项增至 195 项；本地 Windows 195 项通过；`design/` 17 个文件纳入 Git；GitHub Actions #35 根因全部处理；二次修复 `007f4a2` 排除 #36 服务端 locale 夹具问题后，run #37 `53313607504` 云端通过（195 项 / skipped=3 / Selftest success，详见第 11 节与验收记录 §22） |
 
 ---
 
@@ -248,6 +248,6 @@ GitHub Actions `ci` run `53309500126`（#35，提交 `19b905b`）的 `test (ubun
 
 **本地收尾验证（Windows，Python 3.15）**：`compileall` 退出码 0；`tools/check_i18n.py` 输出 `OK: 0 residual Chinese/style/key issues`（556/562 键、39 索引键、88 字面量键、127 兜底键、33 白名单）；`node --check static/app.js` 退出码 0；全量 `Ran 195 tests in 2.922s, OK`；专项 `test_i18n_m1 + test_i18n_m4 + test_audio_ownership` 共 46 项通过；在模拟 `system_ui_language→en-US` 且初始全局 `en-US` 条件下单独运行 `test_rt_output_fatal_...` 结果为 `Ran 1 test, OK`；导入 `tests.test_i18n_m1` 后 `src.core.platform.windows` 未进入 `sys.modules`；`tests.test_i18n_m4.DESIGN == C:\Dev\Vobe\vobe\design`。
 
-**云端复验**：第一次推送（提交 `9c3d652`，run #36 / `53313315723`）已验证 M1 三端导入、`design/` 路径、测试收集数 `Ran 195 tests` 与 `skipped=3` 均符合预期，仅失败于 `test_audio_ownership` 用例：其服务端 `_msg_payload` 使用 `self._effective_locale()` 读取 `cfg["locale"]`，测试夹具未提供该键而走 `auto→en-US`，说明仅固定全局 `i18n` locale 不足。二次修复已在用例中显式写入 `s.cfg["locale"] = "zh-CN"`，本地模拟英文宿主复测通过；本次提交推送后的云端 run 结果将回填于验收记录 §22.4 与本节。
+**云端复验**：第一次推送（提交 `9c3d652`，run #36 / `53313315723`）已验证 M1 三端导入、`design/` 路径、测试收集数 `Ran 195 tests` 与 `skipped=3` 均符合预期，仅失败于 `test_audio_ownership` 用例：其服务端 `_msg_payload` 使用 `self._effective_locale()` 读取 `cfg["locale"]`，测试夹具未提供该键而走 `auto→en-US`，说明仅固定全局 `i18n` locale 不足。二次修复提交 `007f4a2` 在用例中显式写入 `s.cfg["locale"] = "zh-CN"` 并同步文档；推送后 **run #37 / `53313607504` 全流程 `success`**，`test (ubuntu)` 的 Syntax check、i18n gate、Unit tests、Selftest (headless X) 均通过，测试日志为 `Ran 195 tests in 1.765s` / `OK (skipped=3)`（Windows 权限后端 1 + Windows COM 2），M0–M4 全部多语言单测在 Ubuntu 云端通过。
 
 **遗留边界**：macOS/Linux 实机 GUI 与平台自检真机回归仍按既有口径挂起；本次未修改运行时业务代码，已打包的 `dist/VOBE.exe` 继续有效；版本号保持 `1.4.4`、未打新 tag。

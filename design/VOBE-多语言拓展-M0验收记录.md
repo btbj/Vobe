@@ -758,7 +758,7 @@ python -m unittest tests.test_i18n_m1 tests.test_i18n_m4 tests.test_audio_owners
 
 1. **第一轮复验（run #36 / `53313315723`，提交 `9c3d652`）**：`test (ubuntu)` 已不再出现 `test_i18n_m1` 导入错误与 3 个 `design/` `FileNotFoundError`，测试数正确为 `Ran 195 tests`（`skipped=3`：Windows 权限后端 1 + Windows COM 2），仅剩 `test_audio_ownership` 的 1 个 failure。失败日志仍为英文 `message`，追查确认：`make_server()` 未设置 `cfg["locale"]`，服务端 `_effective_locale()` 通过 `resolve_locale(cfg["locale"])` 缺失时走 `auto` 跟随宿主系统语言，**只固定全局 `i18n.set_locale("zh-CN")` 不生效**（服务端 `_msg_payload` 用 `self._effective_locale()` 而非全局 locale）。
 2. **二次修复**：在失败用例 `make_server()` 后显式加入 `s.cfg["locale"] = "zh-CN"`，保留全局 locale 固定 + `message_code` 结构化断言；本地通过 `system_ui_language→en-US` 模拟验证 `Ran 1 test, OK`。
-3. **最终云端复验**：二次修复提交推送后由 GitHub Actions 重新运行 `test (ubuntu)`，结果记录于结案报告 §11 最终状态（待本轮推送验证后回填）。
+3. **最终云端复验（run #37 / `53313607504`，提交 `007f4a2`）**：`test (ubuntu)` 全流程成功，各步骤 Checkout、Setup Python、安装依赖、Syntax check、i18n gate、Unit tests、Selftest (headless X) 均为 `success`；测试日志为 `Ran 195 tests in 1.765s` / `OK (skipped=3)`（跳过 1 项 Windows 权限后端用例 + 2 项 Windows COM 专用用例），无 failure/error。
 
 ### 22.5 影响分析
 
