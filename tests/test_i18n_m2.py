@@ -164,11 +164,12 @@ class LocaleCatalogM2Tests(unittest.TestCase):
 
 class DashboardDeTextLogicTests(unittest.TestCase):
     def setUp(self):
+        self._old_locale = i18n.get_locale()
         i18n.reload_catalogs()
         i18n.set_locale("zh-CN")
 
     def tearDown(self):
-        i18n.set_locale("zh-CN")
+        i18n.set_locale(self._old_locale)
 
     def test_audio_routing_is_structured_and_locale_aware(self):
         payload = {

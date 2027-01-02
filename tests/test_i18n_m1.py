@@ -185,13 +185,14 @@ def authed_session(pair_code: str = "123456") -> auth.AuthSession:
 
 class CatalogAndLogEventTests(unittest.TestCase):
     def setUp(self):
+        self._old_locale = i18n.get_locale()
         i18n.reload_catalogs()
         i18n.set_locale("zh-CN")
         self.zh = json.loads((ROOT / "src/i18n/locales/zh-CN.json").read_text(encoding="utf-8"))
         self.en = json.loads((ROOT / "src/i18n/locales/en-US.json").read_text(encoding="utf-8"))
 
     def tearDown(self):
-        i18n.set_locale("zh-CN")
+        i18n.set_locale(self._old_locale)
 
     def test_all_m1_message_and_event_keys_exist_in_both_languages(self):
         required = [
@@ -271,8 +272,12 @@ class CatalogAndLogEventTests(unittest.TestCase):
 
 class ShortcutIdTests(unittest.TestCase):
     def setUp(self):
+        self._old_locale = i18n.get_locale()
         i18n.reload_catalogs()
         i18n.set_locale("zh-CN")
+
+    def tearDown(self):
+        i18n.set_locale(self._old_locale)
 
     def test_default_shortcuts_have_stable_ids(self):
         shortcuts = config.DEFAULT_CONFIG["web"]["shortcuts"]
@@ -318,8 +323,12 @@ class ShortcutIdTests(unittest.TestCase):
 
 class PlatformStructuredTests(unittest.TestCase):
     def setUp(self):
+        self._old_locale = i18n.get_locale()
         i18n.reload_catalogs()
         i18n.set_locale("zh-CN")
+
+    def tearDown(self):
+        i18n.set_locale(self._old_locale)
 
     def test_base_permission_message_is_structured(self):
         ok, msg = PlatformBackend.permission_status(object())
@@ -403,11 +412,12 @@ class PlatformStructuredTests(unittest.TestCase):
 
 class ServerStructuredMessageTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self._old_locale = i18n.get_locale()
         i18n.reload_catalogs()
         i18n.set_locale("zh-CN")
 
     def tearDown(self):
-        i18n.set_locale("zh-CN")
+        i18n.set_locale(self._old_locale)
 
     async def test_invalid_json_and_unknown_message(self):
         s = make_server("en-US")
@@ -641,6 +651,13 @@ class ServerStructuredMessageTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DashboardStructuredTests(unittest.TestCase):
+    def setUp(self):
+        self._old_locale = i18n.get_locale()
+        i18n.set_locale("zh-CN")
+
+    def tearDown(self):
+        i18n.set_locale(self._old_locale)
+
     def test_platform_extra_diagnostics_uses_structured_fields(self):
         from src.dashboard import VobeDashboard
         dash = VobeDashboard.__new__(VobeDashboard)
@@ -681,11 +698,12 @@ class DashboardStructuredTests(unittest.TestCase):
 
 class RealtimeOutputStructuredTests(unittest.TestCase):
     def setUp(self):
+        self._old_locale = i18n.get_locale()
         i18n.reload_catalogs()
         i18n.set_locale("en-US")
 
     def tearDown(self):
-        i18n.set_locale("zh-CN")
+        i18n.set_locale(self._old_locale)
 
     def test_start_error_exposes_message_code_params_and_english(self):
         out = RealtimeAudioOutput(

@@ -104,6 +104,15 @@ jobs:
         run: python tools/check_i18n.py
       - name: Unit tests
         run: python -m unittest discover -s tests -v
+      - name: Standalone test modules
+        run: |
+          set -euo pipefail
+          for file in tests/test_*.py; do
+            module="tests.$(basename "$file" .py)"
+            echo "::group::Standalone $module"
+            python -m unittest "$module" -q
+            echo "::endgroup::"
+          done
       - name: Selftest (headless X)
         run: xvfb-run -a python selftest.py
 

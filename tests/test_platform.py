@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src import i18n  # noqa: E402
 from src.core.platform import factory, linux, macos  # noqa: E402
 from src.core.platform.base import parse_combo, split_combo  # noqa: E402
 from src.core.platform.linux import LinuxBackend, keysym_name, parse_source_blocks  # noqa: E402
@@ -205,7 +206,12 @@ class HotkeyTests(unittest.TestCase):
         self.assertFalse(dummy._valid_hotkey("bogus"))
         self.assertFalse(dummy._valid_hotkey(""))
         self.assertEqual(dummy._pretty_hotkey("cmd+c"), "Cmd+C")
+        old_locale = i18n.get_locale()
+        self.addCleanup(i18n.set_locale, old_locale)
+        i18n.set_locale("zh-CN")
         self.assertEqual(dummy._pretty_hotkey("right+alt"), "右Alt")
+        i18n.set_locale("en-US")
+        self.assertEqual(dummy._pretty_hotkey("right+alt"), "Right Alt")
         self.assertEqual(dummy._pretty_hotkey("ctrl+win"), "Ctrl+Win")
 
 

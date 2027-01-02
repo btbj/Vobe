@@ -355,7 +355,7 @@ python -m unittest discover -s tests -q         # 全量单测（含 M0–M4 多
 - `tools/check_i18n.py` 在 CI 与发版工作流的 `test` job 中执行：校验中英字典键集合、占位符与复数规则，英文目录除语言自称外不得出现中文/全角标点，静态页面与脚本的 `I18N-FALLBACK` 块外不得残留中文，`src/` 业务字符串禁止硬编码中文（仅允许内置兜底与带原因的旧兼容白名单），逻辑耦合中文直接失败。
 - `selftest.py` 会启动本地服务，验证三层状态接口、语言字典接口（`zh-CN` / `en-US` 与未知语言 404）、跨站 Origin 拒绝、错误/正确配对码、配置查询、语音热键标签写入与音频落盘。
 - 单测覆盖平台与配置分层、驱动检测、实时输出回归与可靠性、WebSocket 安全限流、多连接录音归属、状态接口拆分、配对码轮换、托盘/单例、音频落盘、README 发版信息块，以及多语言基础设施、服务端日志/消息代码化、桌面端字体/紧凑布局、手机端 H5 字典与语言同步、英文审校与门禁脚本。
-- 单测可在 Windows / macOS / Linux 收集执行：平台专属后端在对应用例内延迟导入并按 `sys.platform` 跳过（Windows 权限后端仅 Windows 执行）；涉及本地化文案的断言显式固定 locale 并优先校验结构化 `message_code`；设计系统与原型文档随仓库放在 `design/`，CI Checkout 可直接读取并运行 M4 文档同步检查。
+- 单测可在 Windows / macOS / Linux 收集执行：平台专属后端在对应用例内延迟导入并按 `sys.platform` 跳过（Windows 权限后端仅 Windows 执行）；涉及本地化文案的断言显式固定 locale 并优先校验结构化 `message_code`；设计系统与原型文档随仓库放在 `design/`，CI Checkout 可直接读取并运行 M4 文档同步检查。CI 的 test job 在完整 discover 后还会逐个测试文件独立运行，避免顺序依赖或全局 locale 污染掩盖问题。
 
 ### 本地打包
 

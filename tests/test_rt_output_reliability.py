@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src import i18n  # noqa: E402
 from src.core.rt_output import (  # noqa: E402
     RealtimeAudioOutput,
     _LiveAudioInput,
@@ -133,6 +134,9 @@ class RealtimeOutputReliabilityTests(unittest.TestCase):
         )
 
     def test_feed_overflow_marks_error_and_notifies_once(self):
+        old_locale = i18n.get_locale()
+        self.addCleanup(i18n.set_locale, old_locale)
+        i18n.set_locale("zh-CN")
         calls = []
         out = self._make_output(lambda *args: calls.append(args))
         live = _LiveAudioInput(max_buffer_seconds=0.5, max_buffer_bytes=65536)
@@ -148,6 +152,7 @@ class RealtimeOutputReliabilityTests(unittest.TestCase):
         self.assertEqual(status["state"], "error")
         self.assertEqual(status["error_code"], "rt_overflow")
         self.assertFalse(status["running"])
+        self.assertEqual(status["message_code"], "rt.error.rt_overflow")
         self.assertIn("缓冲溢出", status["error"])
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], 7)
