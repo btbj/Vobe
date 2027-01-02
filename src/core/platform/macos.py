@@ -19,6 +19,7 @@ import subprocess
 import time
 
 from .base import PlatformBackend, sounddevice_input_names, split_combo
+from ... import i18n
 
 # macOS 虚拟键码（ANSI 布局 kVK_*）
 MAC_KEYCODES = {
@@ -73,8 +74,8 @@ def keycode_for(name: str) -> int:
     if len(key) == 1 and key.isalnum():
         if key in MAC_KEYCODES:
             return MAC_KEYCODES[key]
-        raise ValueError(f"无法识别的按键: {name}")
-    raise ValueError(f"无法识别的按键: {name}")
+        raise ValueError(f"Unsupported key: {name}")
+    raise ValueError(f"Unsupported key: {name}")
 
 
 def _as_int(value: float) -> int:
@@ -90,7 +91,6 @@ class MacOSBackend(PlatformBackend):
         self._cf = None
         self._bound = False
         self._saved_input: str | None = None
-        self._switch_missing_hint = "未找到 SwitchAudioSource，可执行 brew install switchaudio-osx 后重试"
 
     # ---- 动态库懒加载 ----
     def _load(self) -> None:
@@ -104,7 +104,9 @@ class MacOSBackend(PlatformBackend):
                 "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
             )
         except OSError as exc:
-            raise RuntimeError(f"加载 macOS ApplicationServices 失败: {exc}") from exc
+            raise i18n.LocalizedError(
+                "msg.perm.macos.error", {"detail": f"{type(exc).__name__}: {exc}"}
+            ) from exc
 
         from ctypes import c_bool, c_double, c_int32, c_int64, c_uint16, c_uint32, c_uint64, c_void_p
 
@@ -141,13 +143,12 @@ class MacOSBackend(PlatformBackend):
         try:
             self._load()
             if self._lib.AXIsProcessTrusted():
-                return True, "已获得辅助功能权限"
-            return False, (
-                "未获得辅助功能权限：请在 系统设置 → 隐私与安全性 → 辅助功能 中"
-                "勾选运行 VOBE 的终端/应用后重启程序"
-            )
+                return True, i18n.LocalizedText("msg.perm.macos.granted")
+            return False, i18n.LocalizedText("msg.perm.macos.denied")
         except Exception as exc:
-            return False, f"辅助功能权限检测失败: {exc}"
+            if isinstance(exc, i18n.LocalizedError):
+                return False, i18n.LocalizedText(exc.code, exc.params)
+            return False, i18n.LocalizedText("msg.perm.macos.error", {"detail": str(exc)})
 
     # ---- 鼠标 ----
     def _location(self):
@@ -226,7 +227,7 @@ class MacOSBackend(PlatformBackend):
         self._load()
         modifiers, mains = split_combo(code)
         if not modifiers and not mains:
-            raise ValueError("空的按键指令")
+            raise ValueError("Empty key combination")
         flags = 0
         pressed: list[tuple[int, int]] = []
         for is_right, canon, _raw in modifiers:
@@ -250,7 +251,7 @@ class MacOSBackend(PlatformBackend):
         self._load()
         modifiers, mains = split_combo(code)
         if not modifiers and not mains:
-            raise ValueError("空的按键指令")
+            raise ValueError("Empty key combination")
         flags = 0
         for is_right, canon, _raw in modifiers:
             kc, flag = self._modifier(canon, is_right)
@@ -287,10 +288,17 @@ class MacOSBackend(PlatformBackend):
     def _which_switch() -> str | None:
         return shutil.which("SwitchAudioSource")
 
+    @staticmethod
+    def _cli_missing_message() -> str:
+        return i18n.LocalizedText(
+            "msg.di.cli_missing",
+            {"cli": "SwitchAudioSource", "install": "brew install switchaudio-osx"},
+        )
+
     def _run_switch(self, *args: str) -> subprocess.CompletedProcess:
         exe = self._which_switch()
         if not exe:  # pragma: no cover - 由调用方先判断
-            raise FileNotFoundError(self._switch_missing_hint)
+            raise FileNotFoundError(self._cli_missing_message())
         return subprocess.run([exe, "-t", "input", *args], capture_output=True, text=True, timeout=5)
 
     def _switch_list(self) -> list[str]:
@@ -325,41 +333,49 @@ class MacOSBackend(PlatformBackend):
     def switch_default_input(self, keyword: str) -> tuple[bool, str]:
         kw = str(keyword or "").strip().lower()
         if not kw:
-            return False, "未配置默认麦克风关键字"
+            return False, i18n.LocalizedText("msg.di.no_keyword")
         if not self._which_switch():
-            return False, self._switch_missing_hint
+            return False, self._cli_missing_message()
         devices = self._switch_list()
         if not devices:
-            return False, "SwitchAudioSource 未返回任何输入设备"
+            return False, i18n.LocalizedText("msg.di.no_devices")
         match = next((name for name in devices if kw in name.lower()), None)
         if match is None:
-            preview = "、".join(devices[:5])
-            return False, f"未找到名称包含 {keyword} 的输入设备（可用: {preview}）"
+            preview = ", ".join(devices[:5]) or "-"
+            return False, i18n.LocalizedText(
+                "msg.di.not_found", {"keyword": keyword, "preview": preview}
+            )
         current = self._current_input()
         if current and current.lower() != match.lower():
             self._saved_input = current
         try:
             res = self._run_switch("-s", match)
         except Exception as exc:
-            return False, f"切换默认麦克风失败: {exc}"
+            return False, i18n.LocalizedText("msg.di.switch_failed", {"detail": str(exc)})
         if res.returncode != 0:
-            return False, f"切换默认麦克风失败: {res.stderr.strip() or res.returncode}"
+            return False, i18n.LocalizedText(
+                "msg.di.switch_failed",
+                {"detail": res.stderr.strip() or str(res.returncode)},
+            )
         verified = self._current_input()
         if verified and verified.lower() != match.lower():
-            return False, f"切换未生效，当前默认输入仍为 {verified}"
-        return True, f"默认麦克风已切换为 {match}"
+            return False, i18n.LocalizedText("msg.di.verify_failed", {"device": verified})
+        return True, i18n.LocalizedText("msg.di.switched", {"device": match})
 
     def restore_default_input(self) -> tuple[bool, str]:
         saved = self._saved_input
         if not saved:
-            return True, "未改动默认麦克风"
+            return True, i18n.LocalizedText("msg.di.untouched")
         if not self._which_switch():
-            return False, self._switch_missing_hint
+            return False, self._cli_missing_message()
         try:
             res = self._run_switch("-s", saved)
         except Exception as exc:
-            return False, f"恢复默认麦克风失败: {exc}"
+            return False, i18n.LocalizedText("msg.di.restore_failed", {"detail": str(exc)})
         self._saved_input = None
         if res.returncode != 0:
-            return False, f"恢复默认麦克风失败: {res.stderr.strip() or res.returncode}"
-        return True, f"默认麦克风已恢复为 {saved}"
+            return False, i18n.LocalizedText(
+                "msg.di.restore_failed",
+                {"detail": res.stderr.strip() or str(res.returncode)},
+            )
+        return True, i18n.LocalizedText("msg.di.restored", {"device": saved})

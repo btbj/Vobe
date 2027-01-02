@@ -11,6 +11,8 @@ import json
 import socket
 import threading
 
+from .. import i18n
+
 BROADCAST_ADDR = "255.255.255.255"
 
 
@@ -48,7 +50,10 @@ class DiscoveryBroadcaster:
                 try:
                     sock.sendto(self._payload(), (BROADCAST_ADDR, self._port))
                 except OSError as exc:
-                    self._logger.debug("UDP 广播发送失败: %s", exc)
+                    i18n.log_event(
+                        self._logger, "debug", "log.discovery.send_failed",
+                        {"detail": str(exc)},
+                    )
                 self._stop_event.wait(self._interval)
         finally:
             try:
@@ -59,11 +64,11 @@ class DiscoveryBroadcaster:
 
     def start(self) -> None:
         if not self._enabled:
-            self._logger.info("局域网设备发现已关闭")
+            i18n.log_event(self._logger, "info", "log.discovery.disabled")
             return
         self._thread = threading.Thread(target=self._loop, name="vobe-discovery", daemon=True)
         self._thread.start()
-        self._logger.info("局域网设备发现已开启，UDP 广播端口 %d", self._port)
+        i18n.log_event(self._logger, "info", "log.discovery.enabled", {"port": self._port})
 
     def stop(self) -> None:
         self._stop_event.set()

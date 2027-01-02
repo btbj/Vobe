@@ -26,6 +26,7 @@ import qrcode
 from aiohttp import ClientSession
 from PIL import Image, ImageDraw, ImageTk
 from . import config
+from . import i18n
 from . import icons as icon_set
 from . import single_instance
 from .core.audio_bridge import clear_recordings as clear_recording_files, list_recording_files
@@ -1283,11 +1284,11 @@ class CanvasSelect(_RoundedFieldCanvas):
 class CanvasHotkeyInput(_RoundedFieldCanvas):
     """可聚焦的组合键显示/捕获框：Canvas 圆角 4px 描边，文本按实际 bbox 居中。"""
 
-    def __init__(self, parent: tk.Widget, text: str = "", placeholder: str = "点击后按下组合键",
+    def __init__(self, parent: tk.Widget, text: str = "", placeholder: str | None = None,
                  height: int = 40, font: Any = None, **kw: Any) -> None:
         super().__init__(parent, height=height, **kw)
         self._text = str(text or "")
-        self._placeholder = str(placeholder or "")
+        self._placeholder = i18n.t("modal.hotkey.placeholder") if placeholder is None else str(placeholder or "")
         self._font_spec = font or FONT_MONO_NUM
         self._font = tkfont.Font(root=self, font=self._font_spec)
         self.bind("<ButtonPress-1>", self._on_hotkey_click, add="+")
@@ -1493,8 +1494,14 @@ class VobeDashboard:
         self.logger = logger
         self._bootstrap_app = bootstrap_app
         self._show_event = show_event
+        self._locale = i18n.resolve_locale(str(cfg.get("locale", "auto")))
+        i18n.set_locale(self._locale)
         self._ui_events: queue.Queue[str] = queue.Queue()
-        self._log_queue: queue.Queue[str] = queue.Queue(maxsize=1000)
+        self._log_queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1000)
+        self._log_entries: list[dict[str, Any]] = []
+        self._modal_windows: list[tk.Toplevel] = []
+        self._hotkey_dialog: tk.Toplevel | None = None
+        self._tooltip: tk.Toplevel | None = None
         self._tray: Any = None
         self._tray_thread: threading.Thread | None = None
         # 主界面当前是否处于可见状态（供托盘右键菜单在“隐藏主界面/显示主界面”之间切换）
@@ -1507,7 +1514,7 @@ class VobeDashboard:
         self._server = _server
         self.root = tk.Tk()
         configure_font_tokens(self.root)
-        self.root.title("VOBE 状态看板")
+        self.root.title(i18n.t("app.window_title"))
         self.root.configure(bg=COLORS["canvas"])
         self.root.geometry("1060x740")
         self.root.minsize(940, 640)
@@ -1560,17 +1567,113 @@ class VobeDashboard:
             try:
                 config.save_config(self.cfg)
             except Exception as exc:
-                self.append_log(f"主题偏好保存失败: {exc}")
+                self.append_log("log.theme.save_failed", detail=str(exc))
+
+    def _refresh_tray_texts(self) -> None:
+        """语言切换后刷新 pystray 图标标题与菜单文本（pystray 会缓存菜单）。"""
+        tray = getattr(self, "_tray", None)
+        if tray is None:
+            return
+        try:
+            tray.title = i18n.t("tray.icon_title")
+        except Exception:
+            pass
+        try:
+            tray.update_menu()
+        except Exception:
+            pass
+
+    def _close_transient_dialogs(self) -> None:
+        """重建界面前关闭模态弹窗/提示，避免旧 Toplevel 残留 grab 或焦点。"""
+        closed = 0
+        for win in list(getattr(self, "_modal_windows", []) or []):
+            try:
+                win.grab_release()
+            except Exception:
+                pass
+            try:
+                win.destroy()
+                closed += 1
+            except Exception:
+                pass
+        self._modal_windows = []
+        dialog = getattr(self, "_hotkey_dialog", None)
+        self._hotkey_dialog = None
+        if dialog is not None:
+            try:
+                dialog.grab_release()
+            except Exception:
+                pass
+            try:
+                dialog.destroy()
+                closed += 1
+            except Exception:
+                pass
+        try:
+            self._hide_tooltip()
+        except Exception:
+            pass
+        if closed:
+            self.append_log("log.locale.dialogs_closed")
+
+    def _apply_locale(self, locale: str, persist: bool = True) -> None:
+        """切换界面语言：写回配置（本机点击时）并复用主题重建链路。"""
+        target = i18n.resolve_locale(locale)
+        if target not in i18n.available_locales():
+            target = "zh-CN"
+        previous = getattr(self, "_locale", "zh-CN")
+        self.cfg["locale"] = target
+        if persist:
+            try:
+                config.save_config(self.cfg)
+            except Exception as exc:
+                self.append_log("log.config.save_failed", detail=str(exc))
+        self._locale = target
+        i18n.set_locale(target)
+        # 本机切换后当前状态快照可能还带着旧语言（服务端下一轮轮询才会返回新值）；
+        # 同步更新快照，避免 _rebuild_ui 内的 render_status 把界面又按旧语言切回去。
+        if isinstance(getattr(self, "status", None), dict):
+            self.status["locale"] = target
+        if target == previous:
+            # 语言未变化时不重建界面（本机点击仍刷新托盘文案）。
+            if persist:
+                self._refresh_tray_texts()
+            return
+        self._close_transient_dialogs()
+        if getattr(self, "root", None) is not None and hasattr(self, "_build_layout"):
+            self._rebuild_ui()
+            self._refresh_tray_texts()
+            try:
+                self.lang_btn.focus_set()
+            except Exception:
+                pass
+
+    def toggle_language(self) -> None:
+        """顶栏语言按钮：中 / 英直接切换，写回 config.json 并立即重建界面。"""
+        next_locale = "en-US" if getattr(self, "_locale", "zh-CN") == "zh-CN" else "zh-CN"
+        self._apply_locale(next_locale, persist=True)
 
     def _rebuild_ui(self) -> None:
-        """按当前配色重建原生控件；Tkinter 控件在构造时固化背景/前景，无法只改 token 字典。"""
+        """按当前配色与语言重建原生控件；Tkinter 控件在构造时固化文本/颜色。"""
         prev_log_collapsed = getattr(self, "_log_collapsed", True)
         prev_strip_collapsed = getattr(self, "_strip_collapsed", True)
+        self._hide_tooltip()
+        self.root.title(i18n.t("app.window_title"))
         for child in list(self.root.winfo_children()):
             child.destroy()
 
         self._build_styles()
+        self._strip_signature = None
+        self._qr_last_size = (0, 0)
+        self._compact = None
         self._build_layout()
+        try:
+            width = int(self.root.winfo_width() or 0)
+            if width > 200:
+                self._apply_compact(width)
+        except Exception:
+            pass
+        self._render_log_history()
         self.render_status()
         if self._qr_matrix:
             self._draw_qrcode()
@@ -1611,11 +1714,11 @@ class VobeDashboard:
                 self._icon_photo = tk.PhotoImage(file=str(png))
                 self.root.iconphoto(True, self._icon_photo)
         except Exception as exc:
-            self.append_log(f"窗口图标加载失败: {exc}")
+            self.append_log("log.icon.load_failed", detail=str(exc))
 
     def _tray_toggle_text(self, item: Any = None) -> str:
         """托盘菜单文本随主界面显隐状态动态变化（右键打开前由 update_menu 刷新）。"""
-        return "隐藏主界面" if self._main_window_visible else "显示主界面"
+        return i18n.t("top.hide") if self._main_window_visible else i18n.t("top.show")
 
     def _tray_toggle_action(self, icon: Any = None, item: Any = None) -> None:
         # 托盘线程只投递事件，真正的 Tk 显示/隐藏动作在主线程执行。
@@ -1626,13 +1729,13 @@ class VobeDashboard:
         if sys.platform == "darwin":
             # pystray 的 macOS 后端要求在主线程运行事件循环，与 Tk mainloop 冲突，
             # 暂不启用托盘：关闭窗口即退出程序，功能不受影响。
-            self.append_log("macOS 暂不启用系统托盘，关闭窗口即退出程序")
+            self.append_log("log.tray.macos_disabled")
             return
         try:
             import pystray
             from PIL import Image
         except Exception as exc:
-            self.append_log(f"系统托盘不可用: {exc}")
+            self.append_log("log.tray.unavailable", detail=str(exc))
             return
         image = None
         for name in ("logo.png", "logo.ico"):
@@ -1654,15 +1757,16 @@ class VobeDashboard:
                     self._tray_toggle_action,
                     default=True,
                 ),
-                pystray.MenuItem("退出程序", lambda icon, item: self._ui_events.put("quit")),
+                pystray.MenuItem(lambda item: i18n.t("tray.quit"),
+                                 lambda icon, item: self._ui_events.put("quit")),
             )
-            icon = pystray.Icon("VOBE", image, "VOBE · 手机遥控器", menu)
+            icon = pystray.Icon("VOBE", image, i18n.t("tray.icon_title"), menu)
             self._tray = icon
             self._tray_thread = threading.Thread(target=self._run_tray, name="vobe-tray", daemon=True)
             self._tray_thread.start()
         except Exception as exc:
             self._tray = None
-            self.append_log(f"系统托盘初始化失败: {exc}")
+            self.append_log("log.tray.init_failed", detail=str(exc))
 
     def _run_tray(self) -> None:
         try:
@@ -1715,9 +1819,9 @@ class VobeDashboard:
             except Exception:
                 pass
             self._set_main_window_visible(False)
-            self.append_log("主界面已隐藏至系统托盘，服务保持运行")
+            self.append_log("log.tray.hidden")
             try:
-                self._tray.notify("VOBE 仍在后台运行，可从系统托盘重新打开主界面。", "VOBE")
+                self._tray.notify(i18n.t("tray.notify.hidden"), "VOBE")
             except Exception:
                 pass
             return
@@ -1726,7 +1830,7 @@ class VobeDashboard:
         except Exception:
             pass
         self._set_main_window_visible(False)
-        self.append_log("当前环境未启用系统托盘，主界面已最小化到任务栏")
+        self.append_log("log.tray.minimized_no_tray")
 
     def _drain_ui_events(self) -> None:
         """主线程消费托盘菜单事件与后台线程日志（不能跨线程直接操作 Tk）。"""
@@ -1836,19 +1940,29 @@ class VobeDashboard:
         self._svc_dot = self._make_dot(brand, canvas, 8)
         self._svc_dot.pack(side="left", padx=(10, 7))
         self._set_dot(self._svc_dot, COLORS["idle"])
-        self.service_label = tk.Label(brand, text="等待手机接入", bg=canvas,
+        self.service_label = tk.Label(brand, text=i18n.t("top.status.waiting"), bg=canvas,
                                       fg=COLORS["text_2"], font=FONT_CAPTION)
         self.service_label.pack(side="left")
 
         meta = tk.Frame(topbar, bg=canvas)
         meta.pack(side="right", padx=16)
 
-        # pack(side="right") 依次从右向左：隐藏主界面、主题、平台标签、版本。
+        # pack(side="right") 依次从右向左：隐藏主界面、语言、主题、平台标签、版本。
         self.hide_btn = self._ghost_button(
-            meta, "隐藏主界面", None, self.hide_main_window,
+            meta, i18n.t("top.hide"), None, self.hide_main_window,
             fg=COLORS["text_2"], size=14, bg=canvas,
         )
         self.hide_btn.pack(side="right", pady=8)
+
+        lang_key = "top.lang.short.zh" if self._locale == "zh-CN" else "top.lang.short.en"
+        self.lang_btn = self._ghost_button(
+            meta, i18n.t(lang_key), None, self.toggle_language,
+            fg=COLORS["text_2"], size=14, bg=canvas,
+        )
+        self.lang_btn.pack(side="right", pady=8, padx=(0, 10))
+        lang_tip = {"frame": self.lang_btn, "detail": i18n.t("top.lang.tooltip")}
+        self.lang_btn.bind("<Enter>", lambda _e, r=lang_tip: self._show_tooltip(r), add="+")
+        self.lang_btn.bind("<Leave>", lambda _e: self._hide_tooltip(), add="+")
 
         theme_icon = "moon" if self._theme == "dark" else "sun"
         self.theme_btn = self._ghost_button(
@@ -1868,7 +1982,7 @@ class VobeDashboard:
                  font=FONT_MONO_NUM).pack(side="right", padx=(0, 10))
 
     def _build_left_card(self, body: tk.Frame) -> None:
-        left = Card(body, "输入源 · 手机", icon="qr-code")
+        left = Card(body, i18n.t("left.title"), icon="qr-code")
         left.configure(width=300)
         left.grid_propagate(False)
         left.pack_propagate(False)
@@ -1891,7 +2005,7 @@ class VobeDashboard:
         self.url_label = tk.Label(url_row.content, text="--", bg=COLORS["channel"], fg=COLORS["text"],
                                   font=FONT_MONO_SMALL, anchor="w")
         self.url_label.pack(side="left", fill="x", expand=True)
-        self.open_btn = self._button(url_row.content, "打开", "secondary", command=self.open_url,
+        self.open_btn = self._button(url_row.content, i18n.t("left.open"), "secondary", command=self.open_url,
                                      bg=COLORS["channel"], padx=8, pady=3)
         self.open_btn.pack(side="right", padx=(4, 6), pady=5)
         self.copy_btn = self._button(url_row.content, "", "secondary", icon="copy",
@@ -1902,12 +2016,12 @@ class VobeDashboard:
         # 配对码框：channel 底，等宽 22px 品牌色读数，主按钮「更换配对码」。
         pair_box = RoundedPanel(left.body, bg=COLORS["channel"], border=COLORS["line"], radius=6)
         pair_box.pack(fill="x", pady=(0, 12))
-        tk.Label(pair_box.content, text="6 位配对码 · 鉴权用", bg=COLORS["channel"], fg=COLORS["text_2"],
+        tk.Label(pair_box.content, text=i18n.t("left.pair.title"), bg=COLORS["channel"], fg=COLORS["text_2"],
                  font=FONT_CAPTION).pack(pady=(12, 2))
         self.pair_label = tk.Label(pair_box.content, text="------", bg=COLORS["channel"],
                                    fg=COLORS["accent"], font=FONT_MONO_BIG)
         self.pair_label.pack(pady=(0, 8))
-        self.rotate_pair_btn = self._button(pair_box.content, "更换配对码", "primary",
+        self.rotate_pair_btn = self._button(pair_box.content, i18n.t("left.pair.rotate"), "primary",
                                             command=self.change_pair_code,
                                             bg=COLORS["channel"], padx=14, pady=5,
                                             font=FONT_BODY_STRONG)
@@ -1918,7 +2032,7 @@ class VobeDashboard:
         nic_row.pack(fill="x", pady=(0, 12))
         nk = self._icon(nic_row, "wifi", 13, COLORS["text_2"], COLORS["panel"])
         nk.pack(side="left", padx=(2, 6))
-        tk.Label(nic_row, text="当前网卡", bg=COLORS["panel"], fg=COLORS["text_2"],
+        tk.Label(nic_row, text=i18n.t("left.nic"), bg=COLORS["panel"], fg=COLORS["text_2"],
                  font=FONT_CAPTION).pack(side="left", padx=(0, 8))
         self.nic_label = tk.Label(nic_row, text="--", bg=COLORS["panel"],
                                   fg=COLORS["text_2"], font=FONT_MONO_NUM, anchor="w")
@@ -1929,9 +2043,9 @@ class VobeDashboard:
         meter.pack(fill="x")
         meter_head = tk.Frame(meter.content, bg=COLORS["channel"])
         meter_head.pack(fill="x", padx=12, pady=(10, 8))
-        tk.Label(meter_head, text="上行电平", bg=COLORS["channel"], fg=COLORS["text_2"],
+        tk.Label(meter_head, text=i18n.t("left.meter"), bg=COLORS["channel"], fg=COLORS["text_2"],
                  font=FONT_CAPTION).pack(side="left")
-        self.seg_count_label = tk.Label(meter_head, text="分片 0", bg=COLORS["channel"],
+        self.seg_count_label = tk.Label(meter_head, text=i18n.t("left.frames", frames=0), bg=COLORS["channel"],
                                         fg=COLORS["text_2"], font=FONT_MONO_NUM)
         self.seg_count_label.pack(side="right")
         meter_body = tk.Canvas(meter.content, bg=COLORS["channel"], height=72, highlightthickness=0, bd=0)
@@ -1944,25 +2058,25 @@ class VobeDashboard:
 
     def _build_right_panel(self, body: tk.Frame) -> None:
         self._secondary_labels: list[tk.Label] = []
-        middle = Card(body, "路由 · 音频链路", icon="link")
+        middle = Card(body, i18n.t("route.title"), icon="link")
         middle.grid(row=0, column=1, sticky="nsew", padx=(0, 12))
         self._middle_card = middle
-        config_card = Card(body, "本机通道 · 配置", icon="sliders-horizontal")
+        config_card = Card(body, i18n.t("config.title"), icon="sliders-horizontal")
         config_card.configure(width=300)
         config_card.grid_propagate(False)
         config_card.pack_propagate(False)
         config_card.grid(row=0, column=2, sticky="nsew")
         self._config_card = config_card
 
-        self.task_head = tk.Label(middle.body, text="等待接入", bg=COLORS["panel"],
+        self.task_head = tk.Label(middle.body, text=i18n.t("route.task.waiting"), bg=COLORS["panel"],
                                   fg=COLORS["text"], font=FONT_TASK, anchor="w")
         self.task_head.pack(fill="x", pady=(0, 12))
 
         command = RoundedPanel(middle.body, bg=COLORS["channel"], border=COLORS["line"], radius=6)
         command.pack(fill="x", pady=(0, 12))
-        tk.Label(command.content, text="最近键鼠指令", bg=COLORS["channel"], fg=COLORS["text_2"],
+        tk.Label(command.content, text=i18n.t("route.last.label"), bg=COLORS["channel"], fg=COLORS["text_2"],
                  font=FONT_CAPTION).pack(side="left", padx=12, pady=11)
-        self.last_value = tk.Label(command.content, text="暂无记录", bg=COLORS["channel"],
+        self.last_value = tk.Label(command.content, text=i18n.t("route.last.empty"), bg=COLORS["channel"],
                                    fg=COLORS["text_2"], font=FONT_MONO_NUM, anchor="e")
         self.last_value.pack(side="right", padx=12)
 
@@ -1972,7 +2086,7 @@ class VobeDashboard:
         self._route_strip.pack(fill="x", pady=(0, 12))
         route_inner = tk.Frame(self._route_strip.content, bg=COLORS["channel"])
         route_inner.pack(fill="x", padx=12, pady=12)
-        tk.Label(route_inner, text="输出去向 · 两段路由", bg=COLORS["channel"],
+        tk.Label(route_inner, text=i18n.t("route.output.title"), bg=COLORS["channel"],
                  fg=COLORS["text_2"], font=FONT_CAPTION).pack(anchor="w", pady=(0, 10))
 
         row_out = tk.Frame(route_inner, bg=COLORS["channel"])
@@ -1984,7 +2098,7 @@ class VobeDashboard:
         self.output_device_label = tk.Label(out_device, text="—", bg=COLORS["channel"],
                                             fg=COLORS["text"], font=FONT_MONO_NUM, anchor="w")
         self.output_device_label.pack(anchor="w", fill="x")
-        self._out_sub = tk.Label(out_device, text="输出设备 · 写入虚拟声卡播放端",
+        self._out_sub = tk.Label(out_device, text=i18n.t("route.out.sub.normal"),
                                  bg=COLORS["channel"], fg=COLORS["text_2"],
                                  font=FONT_CAPTION_SMALL, anchor="w")
         self._out_sub.pack(anchor="w", pady=(2, 0))
@@ -2000,7 +2114,7 @@ class VobeDashboard:
         self.input_mic_label = tk.Label(in_device, text="—", bg=COLORS["channel"],
                                         fg=COLORS["text"], font=FONT_MONO_NUM, anchor="w")
         self.input_mic_label.pack(anchor="w", fill="x")
-        self._in_sub = tk.Label(in_device, text="输入法麦克风 · 录音端",
+        self._in_sub = tk.Label(in_device, text=i18n.t("route.in.sub.normal"),
                                 bg=COLORS["channel"], fg=COLORS["text_2"],
                                 font=FONT_CAPTION_SMALL, anchor="w")
         self._in_sub.pack(anchor="w", pady=(2, 0))
@@ -2014,6 +2128,11 @@ class VobeDashboard:
         self.hotkey_label = self._hotkey_setting(config_card.body)
         self.save_switch = self._save_setting(config_card.body)
         self.device_switch = self._mic_setting(config_card.body)
+        # 紧凑宽度下，右侧设置行在“标签 + 控件”超过可用宽度时改为上下堆叠（英文较长时避免截断）。
+        self._compact_setting_rows = [
+            (self._sensitivity_box.master, self._sensitivity_info, self._sensitivity_box),
+            (self.hotkey_label.master, self._hotkey_info, self.hotkey_label),
+        ]
 
     def _meter_photo(self, width: int, height: int, lit: int, active: bool) -> Any:
         count, gap, pad = 24, 3, 1
@@ -2074,9 +2193,11 @@ class VobeDashboard:
 
     def _sensitivity_setting(self, parent: tk.Frame) -> tk.Label:
         holder = self._setting_row(parent, first=True)
-        self._setting_info(holder, "鼠标灵敏度", "范围 0.2 – 3.0")
+        info, _sub = self._setting_info(holder, i18n.t("config.sensitivity.title"), i18n.t("config.sensitivity.desc"))
+        self._sensitivity_info = info
         # 原型控件宽 160：range 滑块占满，右侧等宽品牌色读数宽 34。
         slider_box = tk.Frame(holder, bg=COLORS["panel"], width=160, height=24)
+        self._sensitivity_box = slider_box
         slider_box.grid(row=0, column=1, padx=(10, 0), sticky="e")
         slider_box.grid_propagate(False)
         slider_box.pack_propagate(False)
@@ -2110,12 +2231,13 @@ class VobeDashboard:
         try:
             config.save_config(self.cfg)
         except Exception as exc:
-            self.append_log(f"保存灵敏度配置失败: {exc}")
+            self.append_log("log.sensitivity.save_failed", detail=str(exc))
 
     def _hotkey_setting(self, parent: tk.Frame) -> tk.Button:
         holder = self._setting_row(parent)
-        info, _sub = self._setting_info(holder, "语音输入法热键", "点击修改 · 保存即生效")
-        value = self._button(holder, "未启用", "ghost", command=self.open_hotkey_dialog,
+        info, _sub = self._setting_info(holder, i18n.t("config.hotkey.title"), i18n.t("config.hotkey.desc"))
+        self._hotkey_info = info
+        value = self._button(holder, i18n.t("config.hotkey.disabled"), "ghost", command=self.open_hotkey_dialog,
                              bg=COLORS["panel"], padx=10, pady=4, font=FONT_BODY)
         value.grid(row=0, column=1, padx=(10, 0), sticky="e")
         for widget in (holder, info, *info.winfo_children()):
@@ -2125,14 +2247,15 @@ class VobeDashboard:
 
     def _save_setting(self, parent: tk.Frame) -> dict[str, tk.Frame]:
         holder = self._setting_row(parent)
-        info, _sub = self._setting_info(holder, "音频本地落盘", "/recordings/ · 默认关闭")
+        info, _sub = self._setting_info(holder, i18n.t("config.save.title"),
+                                        i18n.t("config.save.desc.default"))
         self.save_hint = _sub
         action = tk.Frame(holder, bg=COLORS["panel"])
         action.grid(row=0, column=1, padx=(10, 0), sticky="e")
         enabled = bool(self.cfg.get("audio", {}).get("save_enabled", False))
         self.save_switch = self._make_switch(action, enabled, self.toggle_save)
         self.save_switch["frame"].pack(side="right")
-        self.clear_save_btn = self._button(action, "清空落盘", "danger",
+        self.clear_save_btn = self._button(action, i18n.t("config.save.clear"), "danger",
                                            command=self.clear_recordings, bg=COLORS["panel"],
                                            padx=8, pady=3, font=FONT_CAPTION)
         if enabled:
@@ -2141,7 +2264,7 @@ class VobeDashboard:
 
     def _mic_setting(self, parent: tk.Frame) -> dict[str, tk.Frame]:
         holder = self._setting_row(parent)
-        self._setting_info(holder, "默认麦克风切换", "配对时自动切到虚拟录音端，断开恢复")
+        self._setting_info(holder, i18n.t("config.mic.title"), i18n.t("config.mic.desc"))
         enabled = bool(self.cfg.get("audio", {}).get("auto_switch_input", False))
         switch = self._make_switch(holder, enabled, self.toggle_default_mic)
         switch["frame"].grid(row=0, column=1, padx=(10, 0), sticky="e")
@@ -2157,19 +2280,15 @@ class VobeDashboard:
             if self._server is not None and hasattr(self._server, "set_default_input_enabled"):
                 self._server.set_default_input_enabled(target)
         except Exception as exc:
-            self.append_log(f"保存麦克风切换配置失败: {exc}")
+            self.append_log("log.mic.auto_save_failed", detail=str(exc))
             return
         self._apply_switch(self.device_switch, target)
-        self.append_log("默认麦克风自动切换已开启" if target else "默认麦克风自动切换已关闭")
+        self.append_log("log.mic.auto_on" if target else "log.mic.auto_off")
 
     @staticmethod
     def _format_audio_routing(routing: dict[str, Any] | None,
-                              audio_cfg: dict[str, Any] | None) -> tuple[str, str]:
-        """把 /api/local/status 的 audio_routing 转成看板两列文案。
-
-        - 输出设备：优先实时输出已解析到的真实设备名，未启动时显示配置关键字并标注状态；
-        - 输入法麦克风：优先系统当前默认输入（输入法实际取音来源），读取失败回退配置关键字。
-        """
+                              audio_cfg: dict[str, Any] | None) -> dict[str, Any]:
+        """把 /api/local/status 的 audio_routing 转成结构化路由结果（不依赖显示文案判断状态）。"""
         routing = routing or {}
         audio_cfg = audio_cfg or {}
         out_kw = str(routing.get("output_keyword")
@@ -2178,22 +2297,42 @@ class VobeDashboard:
         enabled = routing.get("output_enabled", audio_cfg.get("rt_output_enabled", True))
         err = str(routing.get("output_error") or "").strip()
         if err:
-            out_text = f"{out_dev or out_kw or '未配置'}（不可用）"
+            out_code = "error"
+            out_base = out_dev or out_kw or i18n.t("route.unconfigured")
+            out_display = out_base + i18n.t("route.out.suffix.error")
         elif enabled is False:
-            out_text = f"{out_kw or out_dev or '未配置'}（输出关闭）"
+            out_code = "disabled"
+            out_base = out_kw or out_dev or i18n.t("route.unconfigured")
+            out_display = out_base + i18n.t("route.out.suffix.disabled")
         else:
-            out_text = out_dev or out_kw or "未配置"
+            out_code = "ready"
+            out_base = out_dev or out_kw or i18n.t("route.unconfigured")
+            out_display = out_base
 
         in_kw = str(routing.get("input_keyword")
                     or audio_cfg.get("input_device_keyword") or "").strip()
         current_in = str(routing.get("current_input") or "").strip()
         if current_in:
-            in_text = current_in
+            in_code, in_name = "current", current_in
+            in_display = current_in
         elif in_kw:
-            in_text = f"{in_kw}（配置）"
+            in_code, in_name = "configured", in_kw
+            in_display = in_kw + i18n.t("route.in.suffix.configured")
         else:
-            in_text = "未识别"
-        return out_text, in_text
+            in_code, in_name = "missing", ""
+            in_display = i18n.t("route.in.unknown")
+        return {
+            "out_code": out_code,
+            "out_name": out_base,
+            "out_display": out_display,
+            "out_keyword": out_kw,
+            "out_device": out_dev,
+            "out_error": err,
+            "in_code": in_code,
+            "in_name": in_name,
+            "in_display": in_display,
+            "in_keyword": in_kw,
+        }
 
     @staticmethod
     def _shorten_device_name(text: str, limit: int = 34) -> str:
@@ -2203,11 +2342,12 @@ class VobeDashboard:
         """同步“音频本地落盘”设置行的开关、提示与清空按钮可见性。"""
         self._apply_switch(self.save_switch, enabled)
         if enabled:
-            self.save_hint.configure(text=f"/{self.cfg.get('audio', {}).get('save_path', 'recordings')}/ · 调试落盘")
+            save_path = self.cfg.get("audio", {}).get("save_path", "recordings")
+            self.save_hint.configure(text=i18n.t("config.save.desc.debug", path=save_path))
             if not self.clear_save_btn.winfo_manager():
                 self.clear_save_btn.pack(side="right", padx=(0, 10))
         else:
-            self.save_hint.configure(text="/recordings/ · 默认关闭")
+            self.save_hint.configure(text=i18n.t("config.save.desc.default"))
             self.clear_save_btn.pack_forget()
 
     def toggle_save(self) -> None:
@@ -2223,7 +2363,7 @@ class VobeDashboard:
                 config.save_config(self.cfg)
                 enabled = target
         except Exception as exc:
-            self.append_log(f"切换音频本地落盘失败: {exc}")
+            self.append_log("log.save.toggle_failed", detail=str(exc))
             return
         self.cfg.setdefault("audio", {})["save_enabled"] = enabled
         self._save_enabled_override = enabled
@@ -2234,9 +2374,9 @@ class VobeDashboard:
         self._apply_save_enabled_ui(enabled)
         if enabled:
             save_path = self.cfg.get("audio", {}).get("save_path", "recordings")
-            self.append_log(f"调试落盘已开启：下一次开始收音时写入 {save_path}/；调试结束请手动关闭")
+            self.append_log("log.save.debug_on", path=save_path)
         else:
-            self.append_log("音频本地落盘已关闭（仅实时输出与上行统计）")
+            self.append_log("log.save.disabled")
 
     @staticmethod
     def _fmt_bytes(size: int) -> str:
@@ -2246,15 +2386,18 @@ class VobeDashboard:
             return f"{size / 1024:.1f} KB"
         return f"{size / 1024 / 1024:.2f} MB"
 
-    def _confirm_dialog(self, title: str, body: str, confirm_text: str = "确认",
+    def _confirm_dialog(self, title: str, body: str, confirm_text: str | None = None,
                         danger: bool = False, show_cancel: bool = True) -> bool:
         """设计系统 5.9 模态弹窗（320px）：panel 底、strong 描边、正文 text、危险按钮 error 描边。"""
+        if confirm_text is None:
+            confirm_text = i18n.t("modal.confirm")
         win = tk.Toplevel(self.root)
         win.title(title)
         win.configure(bg=COLORS["panel"], highlightthickness=0, bd=0)
         win.resizable(False, False)
         win.transient(self.root)
         win.grab_set()
+        self._modal_windows.append(win)
         wrap = tk.Frame(win, bg=COLORS["panel"], padx=20, pady=20)
         wrap.pack(fill="both", expand=True)
         tk.Label(wrap, text=title, bg=COLORS["panel"], fg=COLORS["text"],
@@ -2271,7 +2414,7 @@ class VobeDashboard:
         self._button(wrap, confirm_text, "danger" if danger else "primary", command=accept,
                      padx=12, pady=5).pack(side="right")
         if show_cancel:
-            self._button(wrap, "取消", "ghost", command=win.destroy, bg=COLORS["panel"],
+            self._button(wrap, i18n.t("modal.cancel"), "ghost", command=win.destroy, bg=COLORS["panel"],
                          padx=12, pady=5).pack(side="right", padx=(0, 8))
         win.bind("<Escape>", lambda _e: win.destroy())
         win.update_idletasks()
@@ -2280,12 +2423,21 @@ class VobeDashboard:
         x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - width) // 2)
         y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - height) // 2)
         win.geometry(f"{width}x{height}+{x}+{y}")
-        self.root.wait_window(win)
+        try:
+            self.root.wait_window(win)
+        finally:
+            if win in self._modal_windows:
+                self._modal_windows.remove(win)
+            try:
+                win.grab_release()
+            except Exception:
+                pass
         return result["ok"]
 
     def _notice_dialog(self, title: str, body: str) -> None:
         """设计系统风格的信息/告警提示弹窗，替代系统原生 messagebox，保持双主题一致。"""
-        self._confirm_dialog(title, body, confirm_text="知道了", danger=False, show_cancel=False)
+        self._confirm_dialog(title, body, confirm_text=i18n.t("modal.notice.confirm"),
+                             danger=False, show_cancel=False)
 
     def clear_recordings(self) -> None:
         """清空本地落盘目录中的音频文件（二次确认，保留正在写入的当前文件）。"""
@@ -2299,8 +2451,9 @@ class VobeDashboard:
         if active and (save_dir / active).is_file():
             total_files += 1
         if total_files == 0:
-            self.append_log(f"落盘目录为空：{save_path}/")
-            self._notice_dialog("清空本地音频落盘", f"落盘目录为空，无需清空：\n{save_dir}")
+            self.append_log("log.save.empty_dir", path=save_path)
+            self._notice_dialog(i18n.t("modal.clear.empty_title"),
+                                i18n.t("modal.clear.empty_body", path=save_dir))
             return
         total_bytes = 0
         for path in pending:
@@ -2308,13 +2461,12 @@ class VobeDashboard:
                 total_bytes += path.stat().st_size
             except OSError:
                 pass
-        active_note = f"当前正在写入的文件将保留：{active}" if active else ""
-        body = (f"将删除 {save_path}/ 目录下 {total_files} 个音频文件\n"
-                f"（约 {self._fmt_bytes(total_bytes)}），此操作不可恢复。\n"
-                f"实时语音链路不受影响。")
-        if active_note:
-            body += "\n" + active_note
-        if not self._confirm_dialog("清空落盘音频？", body, confirm_text="确认清空", danger=True):
+        body = i18n.t("modal.clear.body", path=save_path, files=total_files,
+                      size=self._fmt_bytes(total_bytes))
+        if active:
+            body += "\n" + i18n.t("modal.clear.active_note", file=active)
+        if not self._confirm_dialog(i18n.t("modal.clear.title"), body,
+                                    confirm_text=i18n.t("modal.clear.confirm"), danger=True):
             return
         try:
             if self._server is not None:
@@ -2322,25 +2474,26 @@ class VobeDashboard:
             else:
                 result = clear_recording_files(save_dir, keep={active} if active else None)
         except Exception as exc:
-            self.append_log(f"清空本地落盘失败: {exc}")
-            self._notice_dialog("清空失败", f"清空本地音频落盘失败：\n{exc}")
+            self.append_log("log.save.clear_failed", detail=str(exc))
+            self._notice_dialog(i18n.t("modal.clear.failed_title"),
+                                i18n.t("modal.clear.failed_body", detail=str(exc)))
             return
         deleted = int(result.get("deleted", 0))
         freed = int(result.get("freed", 0))
         failed = list(result.get("failed", []))
         kept = list(result.get("kept", []))
-        self.append_log(f"清空本地音频落盘：删除 {deleted} 个，释放 {self._fmt_bytes(freed)}"
-                        + (f"，失败 {len(failed)} 个" if failed else "")
-                        + (f"，保留 {kept[0]}" if kept else ""))
-        lines = [f"已删除 {deleted} 个音频文件，释放 {self._fmt_bytes(freed)}。",
-                 f"目录：{save_dir}"]
+        self.append_log("log.save.cleared", deleted=deleted, freed=self._fmt_bytes(freed),
+                        failed=len(failed))
+        lines = [i18n.t("modal.clear.done_body", files=deleted,
+                        size=self._fmt_bytes(freed), path=save_dir)]
         if kept:
-            lines.append(f"正在写入的文件已保留：{kept[0]}")
+            lines.append(i18n.t("modal.clear.kept", file=kept[0]))
         if failed:
-            lines.append(f"有 {len(failed)} 个文件未能删除：{', '.join(failed[:3])}")
-            self._notice_dialog("清空未全部完成", "\n".join(lines))
+            lines.append(i18n.t("modal.clear.failed_line", files=len(failed),
+                                names=", ".join(failed[:3])))
+            self._notice_dialog(i18n.t("modal.clear.partial_title"), "\n".join(lines))
         else:
-            self._notice_dialog("清空完成", "\n".join(lines))
+            self._notice_dialog(i18n.t("modal.clear.done_title"), "\n".join(lines))
 
     _PLATFORM_TAGS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 
@@ -2354,14 +2507,28 @@ class VobeDashboard:
     _DIAG_PLATFORM_TAGS = {"windows": "Win", "macos": "mac", "linux": "Linux"}
 
     def _driver_palette(self, state: str) -> tuple[str, str]:
-        """驱动状态 → (状态色 Token, 中文标签)；缺失按设计系统归入 warn 告警色。"""
+        """驱动状态 → (状态色 Token, 状态标签)；缺失按设计系统归入 warn 告警色。"""
         palette = {
-            "ready": (COLORS["ok"], "已就绪"),
-            "partial": (COLORS["warn"], "部分匹配"),
-            "missing": (COLORS["warn"], "未安装"),
-            "unsupported": (COLORS["idle"], "平台不支持"),
+            "ready": (COLORS["ok"], i18n.t("driver.state.ready")),
+            "partial": (COLORS["warn"], i18n.t("driver.state.partial")),
+            "missing": (COLORS["warn"], i18n.t("driver.state.missing")),
+            "unsupported": (COLORS["idle"], i18n.t("driver.state.unsupported")),
         }
         return palette.get(state, palette["missing"])
+
+    def _localized_message(self, payload: dict[str, Any] | None,
+                           fallback: str = "") -> str:
+        """优先用 message_code + params 按当前语言渲染；旧服务端仅返回 message 时回退。"""
+        payload = payload or {}
+        code = str(payload.get("message_code") or "")
+        params = payload.get("params")
+        if code and isinstance(params, dict) and i18n.has_key(code):
+            return i18n.render(code, params, self._locale_for_text())
+        message = str(payload.get("message") or "")
+        return message or fallback
+
+    def _locale_for_text(self) -> str:
+        return getattr(self, "_locale", None) or i18n.get_locale()
 
     def _diag_color(self, state: str) -> str:
         return {
@@ -2401,16 +2568,25 @@ class VobeDashboard:
         tk.Frame(self.driver_guide, bg=COLORS["line"], height=1).pack(fill="x", pady=(10, 10))
         self.driver_hint_label = tk.Label(self.driver_guide, text="", bg=COLORS["channel"],
                                           fg=COLORS["text_2"], font=FONT_CAPTION,
-                                          anchor="w", justify="left", wraplength=430)
+                                          anchor="w", justify="left", wraplength=280)
         self.driver_hint_label.pack(anchor="w")
         self.driver_link_label = tk.Label(self.driver_guide, text="", bg=COLORS["channel"],
                                           fg=COLORS["accent"], font=FONT_CAPTION,
-                                          anchor="w", justify="left", wraplength=430, cursor="hand2")
+                                          anchor="w", justify="left", wraplength=280, cursor="hand2")
+        # 英文文案更长：按引导区实际宽度动态换行，避免固定 430px 换行后被窄栏裁切丢字。
+        def _sync_guide_wrap(event) -> None:
+            width = max(160, int(event.width) - 2)
+            try:
+                self.driver_hint_label.configure(wraplength=width)
+                self.driver_link_label.configure(wraplength=width)
+            except Exception:
+                pass
+
+        inner.bind("<Configure>", _sync_guide_wrap, add="+")
         self.driver_guide_actions = tk.Frame(self.driver_guide, bg=COLORS["channel"])
 
-    # ---- 语音输入法热键配置 ----
-    TRIGGERS = [("不启用", "off"), ("微信输入法", "wechat"), ("豆包输入法", "doubao"), ("自定义", "custom")]
-    MODES = [("按住说话", "hold"), ("单击切换", "toggle")]
+    # ---- 语音输入热键配置 ----
+    MODES = [("hold", "modal.hotkey.mode.hold"), ("toggle", "modal.hotkey.mode.toggle")]
     HOTKEY_NAMES = {
         "ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift", "alt": "Alt", "option": "Option",
         "win": "Win", "cmd": "Cmd", "command": "Cmd", "meta": "Cmd", "super": "Super",
@@ -2455,10 +2631,10 @@ class VobeDashboard:
                 else:
                     name = low.capitalize()
             if is_right:
-                out.append("右" + name)
+                out.append(i18n.t("config.hotkey.right", name=name))
             else:
                 out.append(name)
-        return "+".join(out) if out else "未绑定"
+        return "+".join(out) if out else i18n.t("config.hotkey.unbound")
 
     def _effective_hotkey(self, ime: dict) -> str:
         trigger = str(ime.get("voice_trigger", "off")).lower()
@@ -2469,17 +2645,38 @@ class VobeDashboard:
             hotkey = default_wechat_hotkey()
         return hotkey
 
+    def _hotkey_log_label(self, code: str) -> str:
+        """与界面语言无关的组合键文本（用于结构化日志参数，避免切换语言后残留旧语言词）。"""
+        out: list[str] = []
+        for is_right, low in parse_combo(code):
+            name = self.HOTKEY_NAMES.get(low)
+            if name is None:
+                if len(low) == 1:
+                    name = low.upper()
+                elif low.startswith("f") and low[1:].isdigit():
+                    name = "F" + low[1:]
+                else:
+                    name = low.capitalize()
+            out.append(("Right " if is_right else "") + name)
+        return "+".join(out) if out else str(code)
+
     def _describe_hotkey(self, ime: dict) -> str:
         hotkey = self._effective_hotkey(ime)
         if not hotkey:
-            return "未启用"
-        mode = "单击" if str(ime.get("voice_mode", "hold")).lower() == "toggle" else "按住"
-        return f"{self._pretty_hotkey(hotkey)} · {mode}"
+            return i18n.t("config.hotkey.disabled")
+        key = ("config.hotkey.toggle"
+               if str(ime.get("voice_mode", "hold")).lower() == "toggle"
+               else "config.hotkey.hold")
+        return i18n.t(key, hotkey=self._pretty_hotkey(hotkey))
 
-    def _style_hotkey_button(self, text: str) -> None:
-        """热键入口按钮四态映射：未启用为禁用观感，已配置为强调描边；悬停/聚焦不改成反向高亮。"""
+    def _style_hotkey_button(self, text: str, enabled: bool) -> None:
+        """热键入口按钮四态映射：未启用为禁用观感，已配置为强调描边；逻辑只看结构化 enabled。"""
         button = self.hotkey_label
-        disabled = text in ("未启用", "")
+        disabled = not bool(enabled)
+        try:
+            text_changed = str(button.cget("text")) != str(text)
+        except Exception:
+            text_changed = True
         if disabled:
             button.configure(
                 text=text,
@@ -2498,9 +2695,11 @@ class VobeDashboard:
                 activebackground=COLORS["accent_soft"],
                 activeforeground=COLORS["accent"],
             )
+        if text_changed:
+            self._schedule_restack_setting_rows()
 
     def open_hotkey_dialog(self) -> None:
-        """热键弹窗（原型 modal）：360px、panel 底、下拉触发类型、分段模式、按键捕获组合键。"""
+        """热键弹窗（原型 modal）：360px、panel 底、分段交互模式、按键捕获组合键。"""
         existing = getattr(self, "_hotkey_dialog", None)
         if existing is not None:
             try:
@@ -2519,7 +2718,7 @@ class VobeDashboard:
         ime = self.cfg.setdefault("ime", {"voice_trigger": "off", "voice_mode": "hold", "voice_hotkey": ""})
         win = tk.Toplevel(self.root)
         self._hotkey_dialog = win
-        win.title("语音输入法热键")
+        win.title(i18n.t("modal.hotkey.title"))
         win.configure(bg=COLORS["panel"], highlightthickness=0, bd=0)
         win.resizable(False, False)
         win.transient(self.root)
@@ -2527,36 +2726,26 @@ class VobeDashboard:
 
         wrap = tk.Frame(win, bg=COLORS["panel"], padx=20, pady=20)
         wrap.pack(fill="both", expand=True)
-        tk.Label(wrap, text="语音输入法热键", bg=COLORS["panel"], fg=COLORS["text"],
+        tk.Label(wrap, text=i18n.t("modal.hotkey.title"), bg=COLORS["panel"], fg=COLORS["text"],
                  font=FONT_SECTION).pack(anchor="w")
 
-        trigger_map = dict(self.TRIGGERS)
-        mode_map = dict(self.MODES)
-        trigger_names = [name for name, _ in self.TRIGGERS]
-        trigger_name_by_code = {code: name for name, code in self.TRIGGERS}
-        mode_name_by_code = {code: name for name, code in self.MODES}
+        valid_modes = {code for code, _key in self.MODES}
+        mode_var = tk.StringVar(value=(
+            str(ime.get("voice_mode", "hold")).lower()
+            if str(ime.get("voice_mode", "hold")).lower() in valid_modes else "hold"
+        ))
 
-        tk.Label(wrap, text="触发类型", bg=COLORS["panel"], fg=COLORS["text_2"],
-                 font=FONT_CAPTION).pack(anchor="w", pady=(14, 4))
-        trigger_var = tk.StringVar(value=trigger_name_by_code.get(
-            str(ime.get("voice_trigger", "off")), "不启用"))
-        trigger_box = CanvasSelect(wrap, values=trigger_names, variable=trigger_var,
-                                   command=lambda: on_trigger_change())
-        trigger_box.pack(fill="x")
-
-        tk.Label(wrap, text="交互模式", bg=COLORS["panel"], fg=COLORS["text_2"],
-                 font=FONT_CAPTION).pack(anchor="w", pady=(12, 6))
-        mode_var = tk.StringVar(value=mode_name_by_code.get(
-            str(ime.get("voice_mode", "hold")), "按住说话"))
+        tk.Label(wrap, text=i18n.t("modal.hotkey.mode.title"), bg=COLORS["panel"], fg=COLORS["text_2"],
+                 font=FONT_CAPTION).pack(anchor="w", pady=(14, 6))
         seg = tk.Frame(wrap, bg=COLORS["panel"])
         seg.pack(fill="x")
         seg.columnconfigure((0, 1), weight=1, uniform="mode")
         mode_buttons: dict[str, tk.Button] = {}
 
         def paint_mode() -> None:
-            for name, _val in self.MODES:
-                btn = mode_buttons[name]
-                active = mode_var.get() == name
+            for code, _key in self.MODES:
+                btn = mode_buttons[code]
+                active = mode_var.get() == code
                 if active:
                     # 选中态在悬停/聚焦/按压时也保持 accent_soft 底 + accent 文字，避免被 ghost 默认悬停配色覆盖成白字。
                     btn.configure(
@@ -2575,20 +2764,23 @@ class VobeDashboard:
                         activeforeground=COLORS["text"],
                     )
 
-        def pick_mode(name: str) -> None:
-            mode_var.set(name)
+        def pick_mode(code: str) -> None:
+            mode_var.set(code)
             paint_mode()
 
-        for idx, (name, _val) in enumerate(self.MODES):
-            btn = self._button(seg, name, "ghost", command=lambda n=name: pick_mode(n),
+        for idx, (code, key) in enumerate(self.MODES):
+            btn = self._button(seg, i18n.t(key), "ghost", command=lambda c=code: pick_mode(c),
                                bg=COLORS["channel"], padx=10, pady=6, font=FONT_CAPTION)
             btn.grid(row=0, column=idx, sticky="ew", padx=(0, 8) if idx == 0 else 0)
-            mode_buttons[name] = btn
+            mode_buttons[code] = btn
         paint_mode()
 
-        tk.Label(wrap, text="组合键（点击后按下按键）", bg=COLORS["panel"], fg=COLORS["text_2"],
+        tk.Label(wrap, text=i18n.t("modal.hotkey.combo.title"), bg=COLORS["panel"], fg=COLORS["text_2"],
                  font=FONT_CAPTION).pack(anchor="w", pady=(12, 6))
-        code_state = {"code": str(ime.get("voice_hotkey", "") or "").strip().lower()}
+        initial_code = str(ime.get("voice_hotkey", "") or "").strip().lower()
+        if not initial_code:
+            initial_code = self._effective_hotkey(ime)
+        code_state = {"code": initial_code}
 
         def pretty_display(code: str) -> str:
             if not code:
@@ -2596,10 +2788,11 @@ class VobeDashboard:
             return " + ".join(self._pretty_hotkey(code).split("+"))
 
         hotkey_input = CanvasHotkeyInput(
-            wrap, text=pretty_display(code_state["code"]), placeholder="点击后按下组合键")
+            wrap, text=pretty_display(code_state["code"]),
+            placeholder=i18n.t("modal.hotkey.placeholder"))
         hotkey_input.pack(fill="x")
 
-        tk.Label(wrap, text="保存即生效；录音中依次下发 ime_voice_start / audio_start，松开后释放。",
+        tk.Label(wrap, text=i18n.t("modal.hotkey.note"),
                  bg=COLORS["panel"], fg=COLORS["text_2"], font=FONT_CAPTION_SMALL,
                  wraplength=320, justify="left").pack(anchor="w", pady=(8, 0))
         error_label = tk.Label(wrap, text="", bg=COLORS["panel"], fg=COLORS["error"],
@@ -2652,7 +2845,7 @@ class VobeDashboard:
                 hotkey_input.set_text(pretty_display(combo))
                 error_label.configure(text="")
             else:
-                error_label.configure(text="组合键无效，请包含至少一个常规按键")
+                error_label.configure(text=i18n.t("modal.hotkey.error.invalid"))
             return "break"
 
         def on_release(event: Any) -> str:
@@ -2665,33 +2858,35 @@ class VobeDashboard:
         hotkey_input.bind("<KeyPress>", on_press)
         hotkey_input.bind("<KeyRelease>", on_release)
         hotkey_input.bind("<FocusIn>", lambda _e: error_label.configure(
-            text="" if code_state["code"] else "按下组合键，例如 Ctrl + Alt + V"), add="+")
-
-        def on_trigger_change(_event=None):
-            if trigger_map.get(trigger_var.get()) == "wechat" and not code_state["code"]:
-                code_state["code"] = default_wechat_hotkey()
-                hotkey_input.set_text(pretty_display(code_state["code"]))
+            text="" if code_state["code"] else i18n.t("modal.hotkey.focus_hint")), add="+")
 
         btns = tk.Frame(wrap, bg=COLORS["panel"])
         btns.pack(fill="x", pady=(16, 0))
 
         def save():
-            trigger = trigger_map.get(trigger_var.get(), "off")
-            mode = mode_map.get(mode_var.get(), "hold")
+            mode = mode_var.get() if mode_var.get() in valid_modes else "hold"
             raw = code_state["code"].strip().lower().replace(" ", "")
-            if trigger != "off" and raw and not self._valid_hotkey(raw):
-                error_label.configure(text="组合键写法无效，请重新按键捕获")
+            if raw and not self._valid_hotkey(raw):
+                error_label.configure(text=i18n.t("modal.hotkey.error.syntax"))
                 return
-            ime["voice_trigger"] = trigger
+            ime["voice_trigger"] = "custom" if raw else "off"
             ime["voice_mode"] = mode
-            ime["voice_hotkey"] = "" if trigger == "off" else raw
+            ime["voice_hotkey"] = raw
             try:
                 config.save_config(self.cfg)
             except Exception as exc:
-                self.logger.warning("保存 config.json 失败: %s", exc)
-            self.append_log(f"语音热键已更新: {self._describe_hotkey(ime)}")
-            self.logger.info("语音热键配置已更新: %s", ime)
-            self._style_hotkey_button(self._describe_hotkey(ime))
+                self.append_log("log.config.save_failed", detail=str(exc))
+            display = self._describe_hotkey(ime)
+            if not raw:
+                log_code, log_params = "log.hotkey.cleared", {}
+            else:
+                log_code = ("log.hotkey.updated.toggle" if mode == "toggle"
+                            else "log.hotkey.updated.hold")
+                log_params = {"hotkey": self._hotkey_log_label(raw)}
+            # 日志参数使用与语言无关的 ASCII 键名，切换语言后历史日志可无残留地重绘。
+            self.append_log(log_code, **log_params)
+            i18n.log_event(self.logger, "info", log_code, log_params)
+            self._style_hotkey_button(display, bool(raw))
             close_dialog()
 
         def cancel():
@@ -2715,9 +2910,9 @@ class VobeDashboard:
             except Exception:
                 pass
 
-        self._button(btns, "保存", "primary", command=save, bg=COLORS["channel"],
+        self._button(btns, i18n.t("modal.hotkey.save"), "primary", command=save, bg=COLORS["channel"],
                      padx=14, pady=5, font=FONT_BODY_STRONG).pack(side="right")
-        self._button(btns, "取消", "ghost", command=cancel, bg=COLORS["panel"],
+        self._button(btns, i18n.t("modal.cancel"), "ghost", command=cancel, bg=COLORS["panel"],
                      padx=12, pady=5, font=FONT_BODY).pack(side="right", padx=(0, 8))
         win.bind("<Escape>", lambda _e: cancel())
         win.protocol("WM_DELETE_WINDOW", cancel)
@@ -2750,8 +2945,8 @@ class VobeDashboard:
         log_card = RoundedPanel(footer, bg=COLORS["panel"], border=COLORS["line"], radius=6)
         log_card.pack(fill="x")
         self._log_toggle = self._make_drawer_toggle(
-            log_card.content, "scroll-text", "诊断日志", self._log_collapsed,
-            self._toggle_log_drawer, show_counts=False)
+            log_card.content, "scroll-text", i18n.t("drawer.log.title"), self._log_collapsed,
+            self._toggle_log_drawer, show_counts=False, kind="log")
         self._log_body = tk.Frame(log_card.content, bg=COLORS["panel"])
         tk.Frame(self._log_body, bg=COLORS["line"], height=1).pack(fill="x")
         log_content = tk.Frame(self._log_body, bg=COLORS["panel"])
@@ -2766,7 +2961,7 @@ class VobeDashboard:
         self.log_text.configure(state="disabled")
         # 提示信息固定在展开页左下角（原右侧重复提示已移除）。
         self._log_hint = tk.Label(
-            log_content, text="过滤高频 mouse_move 坐标", bg=COLORS["panel"],
+            log_content, text=i18n.t("drawer.log.filter_hint"), bg=COLORS["panel"],
             fg=COLORS["text_2"], font=FONT_CAPTION_SMALL, anchor="w")
         self._log_hint.pack(fill="x", pady=(8, 0))
 
@@ -2774,8 +2969,8 @@ class VobeDashboard:
         strip_card = RoundedPanel(footer, bg=COLORS["panel"], border=COLORS["line"], radius=6)
         strip_card.pack(fill="x", pady=(8, 0))
         self._strip_toggle = self._make_drawer_toggle(
-            strip_card.content, "list-checks", "链路自检", self._strip_collapsed,
-            self._toggle_selfcheck_drawer)
+            strip_card.content, "list-checks", i18n.t("drawer.strip.title"), self._strip_collapsed,
+            self._toggle_selfcheck_drawer, kind="selfcheck")
         self._sum_error = self._strip_toggle["sum_error"]
         self._sum_warn = self._strip_toggle["sum_warn"]
         self._sum_ok = self._strip_toggle["sum_ok"]
@@ -2786,7 +2981,7 @@ class VobeDashboard:
 
     def _make_drawer_toggle(self, card: tk.Frame, icon_key: str, title: str,
                             collapsed: bool, command: Any,
-                            show_counts: bool = True) -> dict[str, Any]:
+                            show_counts: bool = True, kind: str = "selfcheck") -> dict[str, Any]:
         """抽屉标题栏（原型 .drawer-bar）：高 38px，图标 + 标题 + 展开提示 + 可选右侧三色计数。"""
         bar = tk.Frame(card, bg=COLORS["panel"], height=38, cursor="hand2")
         bar.pack(fill="x")
@@ -2798,8 +2993,11 @@ class VobeDashboard:
         label = tk.Label(left, text=title, bg=COLORS["panel"], fg=COLORS["text"],
                          font=FONT_BODY)
         label.pack(side="left", padx=(8, 0))
-        hint = tk.Label(left, text=("已折叠 · 点击标题栏展开" if title == "诊断日志" else
-                                    "17 项三平台基线 · macOS/Linux 各 2 项专属"),
+        if kind == "log":
+            hint_text = i18n.t("drawer.log.collapsed") if collapsed else i18n.t("drawer.log.active")
+        else:
+            hint_text = i18n.t("drawer.strip.hint")
+        hint = tk.Label(left, text=hint_text,
                         bg=COLORS["panel"], fg=COLORS["text_2"], font=FONT_CAPTION)
         hint.pack(side="left", padx=(10, 0))
         clickables = [bar, left, icon, label, hint]
@@ -2807,14 +3005,14 @@ class VobeDashboard:
         if show_counts:
             counts = tk.Frame(bar, bg=COLORS["panel"])
             counts.pack(side="right", padx=12)
-            sum_error = tk.Label(counts, text="0 异常", bg=COLORS["panel"], fg=COLORS["error"],
-                                 font=FONT_MONO_SMALL)
+            sum_error = tk.Label(counts, text=i18n.t("drawer.count.error", count=0),
+                                 bg=COLORS["panel"], fg=COLORS["error"], font=FONT_MONO_SMALL)
             sum_error.pack(side="right", padx=(12, 0))
-            sum_warn = tk.Label(counts, text="0 告警", bg=COLORS["panel"], fg=COLORS["warn"],
-                                font=FONT_MONO_SMALL)
+            sum_warn = tk.Label(counts, text=i18n.t("drawer.count.warn", count=0),
+                                bg=COLORS["panel"], fg=COLORS["warn"], font=FONT_MONO_SMALL)
             sum_warn.pack(side="right", padx=(12, 0))
-            sum_ok = tk.Label(counts, text="0 正常", bg=COLORS["panel"], fg=COLORS["ok"],
-                              font=FONT_MONO_SMALL)
+            sum_ok = tk.Label(counts, text=i18n.t("drawer.count.ok", count=0),
+                              bg=COLORS["panel"], fg=COLORS["ok"], font=FONT_MONO_SMALL)
             sum_ok.pack(side="right")
             clickables.extend([counts, sum_error, sum_warn, sum_ok])
         for widget in clickables:
@@ -2823,18 +3021,17 @@ class VobeDashboard:
             except Exception:
                 pass
             widget.bind("<Button-1>", lambda _e, cmd=command: cmd())
-        return {"frame": bar, "icon": icon, "title": label, "hint": hint,
+        return {"frame": bar, "icon": icon, "title": label, "hint": hint, "kind": kind,
                 "sum_ok": sum_ok, "sum_warn": sum_warn, "sum_error": sum_error}
 
     def _update_toggle_arrow(self, toggle: dict[str, Any], collapsed: bool) -> None:
         """更新抽屉标题栏的展开提示文案（原型以文案替代箭头暗示展开状态）。"""
         hint = toggle.get("hint")
         if hint is not None:
-            is_log = toggle is getattr(self, "_log_toggle", None)
-            if is_log:
-                text = "已折叠 · 点击标题栏展开" if collapsed else "正在输出最近日志"
+            if toggle.get("kind") == "log":
+                text = i18n.t("drawer.log.collapsed") if collapsed else i18n.t("drawer.log.active")
             else:
-                text = "17 项三平台基线 · macOS/Linux 各 2 项专属"
+                text = i18n.t("drawer.strip.hint")
             hint.configure(text=text)
 
     def _pack_drawer_body(self, body: tk.Frame) -> None:
@@ -2855,10 +3052,49 @@ class VobeDashboard:
         except Exception:
             pass
 
+    def _schedule_restack_setting_rows(self) -> None:
+        root = getattr(self, "root", None)
+        if root is None or getattr(self, "_restack_pending", False):
+            return
+        self._restack_pending = True
+
+        def run() -> None:
+            self._restack_pending = False
+            self._restack_setting_rows()
+
+        try:
+            root.after_idle(run)
+        except Exception:
+            self._restack_pending = False
+
+    def _restack_setting_rows(self) -> None:
+        """紧凑宽度下把超宽的“标签 + 控件”设置行改为上下两行，避免文本被裁切。"""
+        rows = getattr(self, "_compact_setting_rows", None) or []
+        compact = bool(getattr(self, "_compact", False))
+        # 紧凑侧栏固定 264px，卡片内边距 16px×2 → 设置行可用宽度 232px。
+        # 不依赖尚未稳定的 winfo_width，避免首帧布局回调过早执行导致误判。
+        available = 232
+        for holder, info, control in rows:
+            try:
+                if not holder.winfo_exists() or not info.winfo_exists() or not control.winfo_exists():
+                    continue
+                stack = False
+                if compact:
+                    required = info.winfo_reqwidth() + control.winfo_reqwidth() + 10
+                    stack = required > available
+                if stack:
+                    control.grid_configure(row=1, column=0, sticky="e", padx=0, pady=(6, 0))
+                else:
+                    control.grid_configure(row=0, column=1, sticky="e", padx=(10, 0), pady=0)
+            except Exception:
+                continue
+
     def _apply_compact(self, width: int) -> None:
         """响应式紧凑布局：940–999px 时左右栏收窄到 264，次要说明文字隐藏。"""
         compact = width < 1000
         if compact == getattr(self, "_compact", None):
+            if compact:
+                self._schedule_restack_setting_rows()
             return
         self._compact = compact
         side = 264 if compact else 300
@@ -2869,6 +3105,13 @@ class VobeDashboard:
             card.configure(width=side)
             if hasattr(self, "_body"):
                 self._body.columnconfigure(col, minsize=side)
+        # 紧凑时滑块收窄到 150px，中文标题仍可与控件同行；英文标题过长则改由堆叠处理。
+        slider_box = getattr(self, "_sensitivity_box", None)
+        if slider_box is not None:
+            try:
+                slider_box.configure(width=150 if compact else 160)
+            except Exception:
+                pass
         for label in list(getattr(self, "_secondary_labels", []) or []):
             if label is getattr(self, "save_hint", None):
                 continue
@@ -2891,6 +3134,7 @@ class VobeDashboard:
                 self._render_strip(self._build_diagnostics())
             except Exception:
                 pass
+        self._schedule_restack_setting_rows()
 
     def _current_window_height(self) -> int:
         """返回当前（含尚未被事件循环处理的几何调整）的窗口高度。"""
@@ -2921,7 +3165,7 @@ class VobeDashboard:
                 return
             self.root.geometry(f"{w}x{new_height}+{x}+{y}")
         except Exception as exc:
-            self.append_log(f"调整窗口高度失败: {exc}")
+            self.append_log("log.window.resize_failed", detail=str(exc))
 
     def _open_drawer(self, body: tk.Frame) -> None:
         """向下展开一个抽屉：先算好所需高度并一次性调整窗口，中间不强制刷新布局，避免两帧闪烁。"""
@@ -2946,7 +3190,7 @@ class VobeDashboard:
             self.cfg.setdefault("dashboard", {})[key] = collapsed
             config.save_config(self.cfg)
         except Exception as exc:
-            self.append_log(f"日志折叠偏好保存失败: {exc}")
+            self.append_log("log.drawer.save_failed", detail=str(exc))
 
     def _toggle_log_drawer(self) -> None:
         """展开 / 收起诊断日志抽屉（窗口向下伸缩，上部面板不变）。"""
@@ -2969,41 +3213,44 @@ class VobeDashboard:
         self._save_drawer_state("selfcheck_collapsed", self._strip_collapsed)
 
     def start_server(self) -> None:
-        self.append_log(f"start_server 调用: id={id(self)} loop={self._loop}")
+        self.append_log("log.dashboard.debug", detail=f"start_server id={id(self)} loop={self._loop}")
         self._server_thread = threading.Thread(target=self._server_thread, daemon=True, name="vobe-server")
         self._server_thread.start()
-        self.append_log(f"服务线程已启动: {self._server_thread.is_alive()}")
+        self.append_log("log.dashboard.debug",
+                        detail=f"server thread alive={self._server_thread.is_alive()}")
 
     def _server_thread(self) -> None:
         import traceback
 
-        self.append_log("_server_thread 进入")
+        app = None
         try:
+            self.append_log("log.dashboard.debug", detail="_server_thread enter")
             self._loop = asyncio.new_event_loop()
             asyncio.set_event_loop(self._loop)
             app = self._bootstrap_app if self._bootstrap_app is not None else create_app(self.cfg, self.logger)
             server = server_of(app)
             if server is not None:
                 server.log_startup(f"_server_thread dashboard={id(self)} app={id(app)} server={id(server)}")
-            self.append_log(f"_server_thread create_app 完成: server={server is not None}")
+            self.append_log("log.dashboard.debug", detail=f"create_app server={server is not None}")
             if server is not None:
-                self.append_log(f"服务对象: {id(server)} 证书目录: {config.CERT_DIR}")
-                self.append_log(f"启动前证书存在: {config.cert_paths()[0].exists()}")
+                self.append_log("log.config.cert_dir", path=str(config.CERT_DIR))
+                self.append_log("log.dashboard.debug", detail=f"server={id(server)}")
                 pre = server.ensure_cert_pair()
-                self.append_log(f"启动前证书调用结果: {pre[0] if pre else None}")
-                self.append_log(f"证书调试: {server._cert_debug}")
+                self.append_log("log.dashboard.debug", detail=f"cert pre={pre[0] if pre else None}")
+                self.append_log("log.dashboard.debug", detail=f"cert debug={server._cert_debug}")
             server_ref = server_of(app)
             if server_ref is not None:
-                server_ref.log_startup("进入 _server_thread，准备 _start_app")
+                server_ref.log_startup("_server_thread ready")
             self._loop.run_until_complete(self._start_app(app))
             self._loop.run_until_complete(self._collect_status_loop())
         except Exception as exc:
             detail = traceback.format_exc()
-            server = server_of(app) if 'app' in locals() else None
+            server = server_of(app) if app is not None else None
             if server is not None:
                 server.set_startup_error(detail)
-            self.append_log(f"服务线程异常: {exc}")
-            self.logger.exception("服务线程异常")
+            self.append_log("log.server.thread_error", detail=str(exc))
+            i18n.log_event(self.logger, "error", "log.server.thread_error",
+                           {"detail": str(exc)}, exc_info=True)
 
     async def _start_app(self, app: Any) -> None:
         from aiohttp import web
@@ -3011,33 +3258,35 @@ class VobeDashboard:
         server = server_of(app)
         if server is not None:
             server.log_startup(f"_start_app dashboard={id(self)} app={id(app)} server={id(server)}")
-            server.log_startup("_start_app 进入")
+            server.log_startup("_start_app enter")
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         if server is not None:
             server.expose_runtime(self._runner, None)
-            server.log_startup("runner.setup 完成")
+            server.log_startup("runner.setup done")
         ssl_ctx = None
         if server is not None:
             ssl_ctx = bind_tls(server)
-            self.append_log(f"证书路径: {config.cert_paths()[0]}")
+            cert_path = str(config.cert_paths()[0])
+            self.append_log("log.server.cert_path", path=cert_path)
             if ssl_ctx is not None:
-                self.append_log(f"证书已生成: {config.cert_paths()[0]}")
-                self.append_log(f"TLS context 已绑定: {config.cert_paths()[0]}")
+                self.append_log("log.server.cert_ready", path=cert_path)
+                self.append_log("log.server.tls_bound", path=cert_path)
             else:
-                server.log_startup("证书为空，回退 HTTP")
-                self.append_log(f"证书未生成: {server._cert_error or '未知原因'}")
+                server.log_startup("cert empty, fallback HTTP")
+                self.append_log("log.server.cert_missing",
+                                detail=str(server._cert_error or i18n.t("common.unknown_reason")))
         scheme = "https" if ssl_ctx is not None else "http"
         if server is not None:
-            server.log_startup(f"TCPSite 启动 scheme={scheme}")
+            server.log_startup(f"TCPSite started scheme={scheme}")
         self._site = web.TCPSite(
             self._runner, self.cfg["host"], self.cfg["port"], ssl_context=ssl_ctx
         )
         await self._site.start()
         if server is not None:
             server.expose_runtime(self._runner, self._site)
-            server.log_startup("TCPSite 已启动")
-        self.append_log(f"本地服务已就绪：{scheme}://127.0.0.1:{self.cfg['port']}")
+            server.log_startup("TCPSite started")
+        self.append_log("log.server.ready", url=f"{scheme}://127.0.0.1:{self.cfg['port']}")
 
     async def _collect_status_loop(self) -> None:
         last_error: Exception | None = None
@@ -3058,10 +3307,11 @@ class VobeDashboard:
                         self._status_queue.put_nowait(data)
                     cert_error = data.get("cert_error")
                     if cert_error:
-                        self.append_log(f"证书生成失败: {cert_error}")
+                        self.append_log("log.cert.failed", detail=str(cert_error))
                 elif last_error is not None:
-                    self.append_log(f"状态采集失败: {last_error}")
-                    self.logger.warning("状态采集失败: %s", last_error)
+                    self.append_log("log.status.collect_failed", detail=str(last_error))
+                    i18n.log_event(self.logger, "warning", "log.status.collect_failed",
+                                   {"detail": str(last_error)})
                 await asyncio.sleep(1.2)
 
     def poll_status(self) -> None:
@@ -3074,11 +3324,12 @@ class VobeDashboard:
             self.render_status()
         except Exception as exc:
             # 渲染异常不能中断轮询，否则配对码轮换后二维码/界面会停在旧快照。
-            self.logger.exception("看板状态渲染异常")
-            err_text = f"看板状态渲染异常: {exc}"
+            i18n.log_event(self.logger, "error", "log.status.render_failed",
+                           {"detail": str(exc)}, exc_info=True)
+            err_text = str(exc)
             if getattr(self, "_last_render_error", "") != err_text:
                 self._last_render_error = err_text
-                self.append_log(err_text)
+                self.append_log("log.status.render_failed", detail=str(exc))
         else:
             self._last_render_error = ""
         finally:
@@ -3086,7 +3337,13 @@ class VobeDashboard:
 
     def render_status(self) -> None:
         if not self.status:
-            self.append_log("等待服务状态接口返回…")
+            self.append_log("log.status.waiting")
+            return
+        # 外部（手机端）切换语言后，桌面端跟随并重建；写回配置已在服务端完成。
+        remote_locale = str(self.status.get("locale") or "").strip()
+        if (remote_locale and remote_locale in i18n.available_locales()
+                and remote_locale != self._locale):
+            self._apply_locale(remote_locale, persist=False)
             return
         ip = self.status.get("lan_ip", "127.0.0.1")
         port = self.status.get("port", self.cfg["port"])
@@ -3125,60 +3382,61 @@ class VobeDashboard:
         startup_error = str(self.status.get("startup_error") or "")
         if startup_error:
             self._set_dot(self._svc_dot, COLORS["error"])
-            self.service_label.configure(text="启动异常")
+            self.service_label.configure(text=i18n.t("top.status.startup_error"))
         elif driver_state == "missing":
             self._set_dot(self._svc_dot, COLORS["warn"])
-            self.service_label.configure(text="驱动缺失 · 键鼠可用")
+            self.service_label.configure(text=i18n.t("top.status.driver_missing"))
         elif driver_state == "partial":
             self._set_dot(self._svc_dot, COLORS["warn"])
-            self.service_label.configure(text="驱动部分匹配")
+            self.service_label.configure(text=i18n.t("top.status.driver_partial"))
         elif audio_active:
             self._set_dot(self._svc_dot, COLORS["ok"])
-            self.service_label.configure(text="已连接 · 录音中")
+            self.service_label.configure(text=i18n.t("top.status.recording"))
         elif connected:
             self._set_dot(self._svc_dot, COLORS["ok"])
-            self.service_label.configure(text="已连接 · 待机")
+            self.service_label.configure(text=i18n.t("top.status.idle"))
         else:
             self._set_dot(self._svc_dot, COLORS["idle"])
-            self.service_label.configure(text="等待手机接入")
+            self.service_label.configure(text=i18n.t("top.status.waiting"))
 
         if audio_active:
-            self.task_head.configure(text=f"录音中 · {frames} 片", fg=COLORS["text"])
+            self.task_head.configure(text=i18n.t("route.task.recording", frames=frames),
+                                     fg=COLORS["text"])
         else:
-            self.task_head.configure(text="已连接 · 待机" if connected else "等待接入",
+            self.task_head.configure(text=i18n.t("route.task.idle" if connected else "route.task.waiting"),
                                      fg=COLORS["text"])
         if hasattr(self, "seg_count_label"):
-            self.seg_count_label.configure(text=f"分片 {frames}")
+            self.seg_count_label.configure(text=i18n.t("left.frames", frames=frames))
         self._meter_active = audio_active
         self._meter_level = min(1.0, max(0.0, peak))
         self._draw_meter_segments()
 
         # 两段路由：灯条在左、设备名 + 说明在右；异常段显示错误码并用 error 描边。
-        out_text, in_text = self._format_audio_routing(routing, audio or {})
-        out_disabled = "输出关闭" in out_text
+        route = self._format_audio_routing(routing, audio or {})
+        out_disabled = route["out_code"] == "disabled"
         rt_error = str(rt.get("error") or routing.get("output_error") or "")
         rt_error_code = str(rt.get("error_code") or ("RT_OUTPUT_ERROR" if rt_error else ""))
-        out_name = out_text.replace("（不可用）", "").replace("（输出关闭）", "")
+        out_name = route["out_name"]
         if rt_error:
             out_lamp_color = COLORS["error"]
             out_name_color = COLORS["error"]
-            out_sub_text = "输出设备 · 写入失败"
+            out_sub_text = i18n.t("route.out.sub.error")
             self._route_strip.configure(highlightbackground=COLORS["error"])
         elif out_disabled:
             out_lamp_color = COLORS["idle"]
             out_name_color = COLORS["text_2"]
-            out_sub_text = "输出设备 · 输出关闭"
+            out_sub_text = i18n.t("route.out.sub.disabled")
             self._route_strip.configure(highlightbackground=COLORS["line"])
         elif driver_state == "partial":
             # 原型 driver-partial：输出路由灯条切 warn，输入段右侧显示 PARTIAL_MATCH。
             out_lamp_color = COLORS["warn"]
             out_name_color = COLORS["text"]
-            out_sub_text = "输出设备 · 写入虚拟声卡播放端"
+            out_sub_text = i18n.t("route.out.sub.normal")
             self._route_strip.configure(highlightbackground=COLORS["line"])
         else:
             out_lamp_color = COLORS["ok"] if (connected or audio_active) else COLORS["idle"]
             out_name_color = COLORS["text"]
-            out_sub_text = "输出设备 · 写入虚拟声卡播放端"
+            out_sub_text = i18n.t("route.out.sub.normal")
             self._route_strip.configure(highlightbackground=COLORS["line"])
         self._set_lamp(self._out_lamp, out_lamp_color)
         self.output_device_label.configure(
@@ -3191,8 +3449,8 @@ class VobeDashboard:
         else:
             self._out_err.pack_forget()
 
-        in_missing = "未识别" in in_text
-        in_name = in_text.replace("（配置）", "")
+        in_missing = route["in_code"] == "missing"
+        in_name = route["in_name"]
         if not connected and not audio_active:
             in_lamp_color = COLORS["idle"]
             in_name_color = COLORS["text"]
@@ -3204,10 +3462,10 @@ class VobeDashboard:
             in_name_color = COLORS["text"]
         self._set_lamp(self._in_lamp, in_lamp_color)
         self.input_mic_label.configure(
-            text=self._shorten_device_name(in_name, 24), fg=in_name_color)
+            text=self._shorten_device_name(in_name or i18n.t("route.in.unknown"), 24), fg=in_name_color)
         self._in_sub.configure(
-            text="输入法麦克风 · 等待输入法取音" if (connected or audio_active) and in_missing
-            else "输入法麦克风 · 录音端")
+            text=i18n.t("route.in.sub.waiting" if (connected or audio_active) and in_missing
+                        else "route.in.sub.normal"))
         if not rt_error and driver_state == "partial":
             self._in_err.configure(text="PARTIAL_MATCH")
             if not self._in_err.winfo_manager():
@@ -3217,14 +3475,14 @@ class VobeDashboard:
 
         cert_error = self.status.get("cert_error")
         if cert_error:
-            self.append_log(f"证书生成失败: {cert_error}")
+            self.append_log("log.cert.failed", detail=str(cert_error))
 
         last_instruction = self.status.get("last_instruction")
         if last_instruction:
             self.last_value.configure(
                 text=self._shorten_device_name(str(last_instruction), 22), fg=COLORS["text_2"])
         else:
-            self.last_value.configure(text="暂无记录", fg=COLORS["text_2"])
+            self.last_value.configure(text=i18n.t("route.last.empty"), fg=COLORS["text_2"])
 
         mouse = self.status.get("mouse", {})
         sensitivity = float(mouse.get("sensitivity", 1.0) or 1.0)
@@ -3236,7 +3494,7 @@ class VobeDashboard:
             self.sensitivity_scale.set(sensitivity)
         self.sensitivity_label.configure(text=f"{round(sensitivity, 1):.1f}×")
         ime = self.status.get("ime", {})
-        self._style_hotkey_button(self._describe_hotkey(ime))
+        self._style_hotkey_button(self._describe_hotkey(ime), bool(self._effective_hotkey(ime)))
 
         save_enabled = bool(self.status.get("audio", {}).get("save_enabled"))
         override = getattr(self, "_save_enabled_override", None)
@@ -3263,9 +3521,9 @@ class VobeDashboard:
             self._qr_last_url = url
             self._qr_matrix = [list(line) for line in qr.modules]
             self._draw_qrcode()
-            self.append_log(f"二维码已生成: {url}")
+            self.append_log("log.qr.generated", url=url)
         except Exception as exc:
-            self.append_log(f"二维码生成失败: {exc}")
+            self.append_log("log.qr.failed", detail=str(exc))
 
     def _on_qr_configure(self, event: Any) -> None:
         """画布尺寸变化（窗口缩放/首次布局）时防抖重绘二维码。"""
@@ -3326,7 +3584,7 @@ class VobeDashboard:
     def copy_url(self) -> None:
         self.root.clipboard_clear()
         self.root.clipboard_append(getattr(self, "_current_url", "") or self.url_label.cget("text"))
-        self.copy_btn.configure(text="已复制")
+        self.copy_btn.configure(text=i18n.t("left.copied"))
         self.root.after(1200, lambda: self.copy_btn.configure(text=""))
 
     def change_pair_code(self) -> None:
@@ -3340,14 +3598,14 @@ class VobeDashboard:
                 self.cfg["pair_code"] = new_code
                 config.save_config(self.cfg)
         except Exception as exc:
-            self.append_log(f"更换配对码失败: {exc}")
+            self.append_log("log.pair.rotate_failed", detail=str(exc))
             return
         self.cfg["pair_code"] = new_code
         self._pair_code_override = new_code
         if isinstance(self.status, dict):
             self.status["pair_code"] = new_code
         self.pair_label.configure(text=self._format_pair_code(new_code))
-        self.append_log(f"配对码已更换为 {new_code}（新连接生效，已连接设备保持）")
+        self.append_log("log.pair.rotated_code", code=new_code)
 
     def open_url(self) -> None:
         webbrowser.open(getattr(self, "_current_url", "") or self.url_label.cget("text"))
@@ -3366,29 +3624,36 @@ class VobeDashboard:
         endpoints = self._compact_names(driver.get("endpoints") or [])
 
         state = str(driver.get("state") or "missing")
+        message = self._localized_message(driver)
         if state == "missing":
-            self.driver_name_label.configure(text="未检测到声卡桥接")
-            self.driver_sub_label.configure(text=f"当前平台：{tag}")
+            self.driver_name_label.configure(text=i18n.t("driver.card.missing_name"))
+            self.driver_sub_label.configure(text=i18n.t("driver.card.platform", platform=tag))
         elif state == "partial":
-            self.driver_name_label.configure(text=f"{name} · 部分匹配")
+            self.driver_name_label.configure(text=i18n.t("driver.card.partial_name", name=name))
             matched_list = [str(x) for x in (driver.get("matched") or []) if str(x).strip()]
             endpoint_list = [str(x) for x in (driver.get("endpoints") or []) if str(x).strip()]
             missing_list = [x for x in endpoint_list if x not in matched_list]
             if matched_list:
-                short = "仅识别到 " + " · ".join(matched_list[:2])
+                matched_text = " · ".join(matched_list[:2])
                 if missing_list:
-                    short += "，未发现 " + " · ".join(missing_list[:2])
+                    short = i18n.t("driver.card.partial_missing",
+                                   matched=matched_text,
+                                   missing=" · ".join(missing_list[:2]))
+                else:
+                    short = i18n.t("driver.card.partial_short", matched=matched_text)
                 self.driver_sub_label.configure(text=short)
             else:
-                self.driver_sub_label.configure(text=str(driver.get("message") or "仅部分匹配"))
+                self.driver_sub_label.configure(
+                    text=message or i18n.t("driver.card.partial_fallback"))
         elif state == "ready":
             self.driver_name_label.configure(text=f"{name} · {tag}")
-            self.driver_sub_label.configure(
-                text=f"已识别 {len(matched_raw) or len((driver.get('matched') or []))} 个匹配端点"
-                if matched_raw else f"已识别 {len(driver.get('matched') or [])} 个匹配端点")
+            count = len(matched_raw) or len((driver.get("matched") or []))
+            self.driver_sub_label.configure(text=i18n.t("driver.card.ready_desc", count=count))
         else:
-            self.driver_name_label.configure(text=f"{name} · {tag}")
-            self.driver_sub_label.configure(text=str(driver.get("message") or ("期望端点：" + endpoints)))
+            display_name = i18n.t("driver.card.unsupported_name") if state == "unsupported" else name
+            self.driver_name_label.configure(text=f"{display_name} · {tag}" if tag else display_name)
+            self.driver_sub_label.configure(
+                text=message or i18n.t("driver.card.expected", endpoints=endpoints))
 
         color, _text = self._driver_palette(state)
         self._set_lamp(self.driver_lamp, color)
@@ -3397,6 +3662,13 @@ class VobeDashboard:
         uninstall = driver.get("uninstall") or {}
         guide_url = driver.get("guide_url")
         guide_cmd = driver.get("guide_cmd")
+
+        def uninstall_text(field: str, fallback_key: str) -> str:
+            code = str(uninstall.get(f"{field}_code") or "")
+            params = uninstall.get(f"{field}_params") or {}
+            if code and isinstance(params, dict) and i18n.has_key(code):
+                return i18n.render(code, params, self._locale_for_text())
+            return str(uninstall.get(field) or i18n.t(fallback_key))
 
         def add_action(parent: tk.Frame, label: str, command: Any,
                        style: str = "primary", pack_kw: dict[str, Any] | None = None) -> None:
@@ -3407,24 +3679,28 @@ class VobeDashboard:
 
         if state == "ready" and uninstall.get("supported"):
             if uninstall.get("kind") == "command":
-                add_action(self.driver_action, uninstall.get("label") or "复制卸载命令",
+                add_action(self.driver_action,
+                           uninstall_text("label", "driver.card.uninstall_copy"),
                            lambda: self.copy_uninstall_cmd(driver))
             else:
-                add_action(self.driver_action, uninstall.get("label") or "卸载",
+                add_action(self.driver_action, uninstall_text("label", "driver.card.uninstall"),
                            self.confirm_uninstall_driver)
         elif state == "partial" and uninstall.get("supported") and uninstall.get("kind") == "command":
-            add_action(self.driver_action, uninstall.get("label") or "复制卸载命令",
+            add_action(self.driver_action, uninstall_text("label", "driver.card.uninstall_copy"),
                        lambda: self.copy_uninstall_cmd(driver))
 
         if state in ("missing", "partial"):
-            hint_text = str(driver.get("message") or "")
-            if state == "missing" and not hint_text:
-                hint_text = "未检测到桥接组件，语音链路不可用（键鼠仍可用）"
+            if state == "missing":
+                hint_text = message or i18n.t("driver.card.hint_missing")
+            else:
+                hint_text = message or i18n.t("driver.card.partial_fallback")
             self.driver_hint_label.configure(text=hint_text)
             link_text = str(driver.get("guide_label") or "")
             if not link_text and guide_url:
-                vendor = {"VB-Cable": "VB-Audio 官网", "BlackHole 2ch": "Existential Audio 官网"}.get(name)
-                link_text = f"下载 {name}（{vendor}）" if vendor else f"下载 {name}（{tag}）"
+                vendor_key = {"VB-Cable": "driver.vendor.vbcable",
+                              "BlackHole 2ch": "driver.vendor.blackhole"}.get(name)
+                vendor = i18n.t(vendor_key) if vendor_key else tag
+                link_text = i18n.t("driver.card.download", name=name, vendor=vendor)
             self.driver_link_label.configure(text=link_text)
             if guide_url and not self.driver_link_label.winfo_manager():
                 self.driver_link_label.pack(anchor="w", pady=(6, 0))
@@ -3433,7 +3709,7 @@ class VobeDashboard:
             for widget in self.driver_guide_actions.winfo_children():
                 widget.destroy()
             if guide_cmd:
-                add_action(self.driver_guide_actions, "复制安装/卸载命令", "copy",
+                add_action(self.driver_guide_actions, i18n.t("driver.card.copy_guide_cmd"), "copy",
                            lambda: self.copy_guide_cmd(driver))
             if self.driver_guide_actions.winfo_children():
                 if not self.driver_guide_actions.winfo_manager():
@@ -3455,7 +3731,7 @@ class VobeDashboard:
                 seen.append(text)
         head = " · ".join(seen[:limit])
         if len(seen) > limit:
-            head += f" 等 {len(seen)} 个"
+            head += i18n.t("driver.compact.more", count=len(seen))
         return head
 
     def open_guide_url(self, driver: dict[str, Any]) -> None:
@@ -3468,32 +3744,41 @@ class VobeDashboard:
         if cmd:
             self.root.clipboard_clear()
             self.root.clipboard_append(cmd)
-            self.append_log("虚拟 sink 创建命令已复制到剪贴板")
+            self.append_log("log.driver.guide_copied")
 
     def copy_uninstall_cmd(self, driver: dict[str, Any]) -> None:
         cmd = str((driver.get("uninstall") or {}).get("command") or "")
         if cmd:
             self.root.clipboard_clear()
             self.root.clipboard_append(cmd)
-            self.append_log(f"卸载命令已复制: {cmd}")
+            self.append_log("log.driver.uninstall_cmd_copied", command=cmd)
 
     def confirm_uninstall_driver(self) -> None:
         desc = self.status.get("audio_driver") or {}
         uninstall = desc.get("uninstall") or {}
-        label = uninstall.get("label") or "卸载驱动"
-        hint = uninstall.get("hint") or ""
-        body = f"将执行：{label}。\n{hint}" if hint else f"将执行：{label}。"
-        if not self._confirm_dialog("卸载本地驱动？", body, confirm_text="确认卸载", danger=True):
+        label_code = str(uninstall.get("label_code") or "")
+        hint_code = str(uninstall.get("hint_code") or "")
+        label = (i18n.t(label_code) if label_code and i18n.has_key(label_code)
+                 else str(uninstall.get("label") or i18n.t("driver.card.uninstall_driver")))
+        hint = (i18n.t(hint_code) if hint_code and i18n.has_key(hint_code)
+                else str(uninstall.get("hint") or ""))
+        body = (i18n.t("driver.uninstall.confirm_body", label=label, hint=hint)
+                if hint else i18n.t("driver.uninstall.confirm_body_plain", label=label))
+        if not self._confirm_dialog(i18n.t("driver.uninstall.confirm_title"), body,
+                                    confirm_text=i18n.t("driver.uninstall.confirm_btn"), danger=True):
             return
         if self._server is None:
-            self._notice_dialog("卸载不可用", "服务对象尚未就绪，无法执行卸载。")
+            self._notice_dialog(i18n.t("driver.uninstall.unavailable_title"),
+                                i18n.t("driver.uninstall.unavailable_body"))
             return
         ok, message = self._server.uninstall_driver()
-        self.append_log(f"驱动卸载: {message}")
+        localized_msg = (message.localized(self._locale_for_text())
+                         if hasattr(message, "localized") else str(message))
+        self.append_log("log.driver.uninstall_done", message=localized_msg)
         if ok:
-            self._notice_dialog("卸载已执行", message)
+            self._notice_dialog(i18n.t("driver.uninstall.done_title"), localized_msg)
         else:
-            self._notice_dialog("卸载未完成", message)
+            self._notice_dialog(i18n.t("driver.uninstall.failed_title"), localized_msg)
 
     # ---- 链路自检状态栏 ----
     def _build_diagnostics(self) -> list[dict[str, Any]]:
@@ -3522,148 +3807,153 @@ class VobeDashboard:
                           "detail": detail, "platforms": platforms, "icon": icon, "action": action})
 
         startup_error = str(st.get("startup_error") or "").strip()
-        add("startup", "服务启动", "error" if startup_error else "ok",
-            "启动异常" if startup_error else "运行中",
-            startup_error or "服务线程已拉起，入口标记齐全；异常时展开日志查看堆栈。",
+        add("startup", i18n.t("diag.service.label"), "error" if startup_error else "ok",
+            i18n.t("diag.service.value.error" if startup_error else "diag.service.value.ok"),
+            startup_error or i18n.t("diag.service.detail"),
             ["windows", "macos", "linux"], "gear")
 
-        add("single_instance", "单实例锁", "ok", "唯一实例",
-            "第二实例启动时只唤醒首实例并退出，不会重复驻留进程。",
+        add("single_instance", i18n.t("diag.single.label"), "ok", i18n.t("diag.single.value.ok"),
+            i18n.t("diag.single.detail"),
             ["windows", "macos", "linux"], "lock")
 
         frozen = bool(getattr(sys, "frozen", False))
-        add("runtime", "运行形态", "ok", "打包运行" if frozen else "源码运行",
-            "打包后界面/资源异常时核对 _MEIPASS 内静态资源与隐藏导入。",
+        add("runtime", i18n.t("diag.runtime.label"), "ok",
+            i18n.t("diag.runtime.value.frozen" if frozen else "diag.runtime.value.source"),
+            i18n.t("diag.runtime.detail"),
             ["windows", "macos", "linux"], "box")
 
         host = str(st.get("host") or "0.0.0.0")
         port = st.get("port", self.cfg["port"])
-        add("listen", "端口监听", "ok" if st else "warn", f"{host}:{port}",
-            "host:port 绑定成功；红态多为端口被占用或无权限绑定，可在 config.json 更换端口。",
+        add("listen", i18n.t("diag.listen.label"), "ok" if st else "warn", f"{host}:{port}",
+            i18n.t("diag.listen.detail"),
             ["windows", "macos", "linux"], "plug")
 
         connected = int(st.get("connected", 0) or 0)
-        add("ws", "WebSocket 连接", "ok" if connected > 0 else "off",
-            f"{connected} 台已连接" if connected > 0 else "待机",
-            "已鉴权并保持连接；灰态为待机，红态为鉴权失败或反复断连，核对配对码、同一 Wi-Fi 与防火墙。",
+        add("ws", i18n.t("diag.ws.label"), "ok" if connected > 0 else "off",
+            i18n.t("diag.ws.value.connected", count=connected) if connected > 0
+            else i18n.t("diag.ws.value.idle"),
+            i18n.t("diag.ws.detail"),
             ["windows", "macos", "linux"], "link")
 
-        add("pair", "配对码", "ok", str(st.get("pair_code", "------")),
-            "扫码失败时手动输入该 6 位码完成鉴权。",
+        add("pair", i18n.t("diag.pair.label"), "ok", str(st.get("pair_code", "------")),
+            i18n.t("diag.pair.detail"),
             ["windows", "macos", "linux"], "key")
 
         if not discovery.get("enabled"):
-            disc_state, disc_value = "off", "未启用"
+            disc_state, disc_value = "off", i18n.t("diag.discovery.value.off")
         elif discovery.get("running"):
-            disc_state, disc_value = "ok", "广播中"
+            disc_state, disc_value = "ok", i18n.t("diag.discovery.value.on")
         else:
-            disc_state, disc_value = "warn", "开启但广播异常"
-        add("discovery", "UDP 发现", disc_state, disc_value,
-            "开启后在局域网周期广播服务信息；灰态为未启用，黄态为开启但广播异常。",
+            disc_state, disc_value = "warn", i18n.t("diag.discovery.value.warn")
+        add("discovery", i18n.t("diag.discovery.label"), disc_state, disc_value,
+            i18n.t("diag.discovery.detail"),
             ["windows", "macos", "linux"], "broadcast")
 
         cert_error = str(st.get("cert_error") or "").strip()
         has_cert = bool(st.get("has_cert"))
         if cert_error:
-            cert_state, cert_value = "error", "证书生成失败"
+            cert_state, cert_value = "error", i18n.t("diag.cert.value.error")
         elif has_cert:
-            cert_state, cert_value = "ok", "证书已生成"
+            cert_state, cert_value = "ok", i18n.t("diag.cert.value.ok")
         elif https:
-            cert_state, cert_value = "warn", "证书缺失"
+            cert_state, cert_value = "warn", i18n.t("diag.cert.value.warn")
         else:
-            cert_state, cert_value = "off", "未启用 HTTPS"
-        add("cert", "自签证书", cert_state, cert_value,
-            cert_error or "检查 certs 目录下证书与私钥是否生成；红态多为目录不可写或 cryptography 依赖未入包。",
+            cert_state, cert_value = "off", i18n.t("diag.cert.value.off")
+        add("cert", i18n.t("diag.cert.label"), cert_state, cert_value,
+            cert_error or i18n.t("diag.cert.detail"),
             ["windows", "macos", "linux"], "certificate")
 
         if has_cert and not st.get("tls_bound"):
-            tls_state, tls_value = "error", "TLS 未绑定"
+            tls_state, tls_value = "error", i18n.t("diag.tls.value.error")
         elif st.get("tls_bound"):
-            tls_state, tls_value = "ok", "TLS 已绑定"
+            tls_state, tls_value = "ok", i18n.t("diag.tls.value.ok")
         elif has_cert:
-            tls_state, tls_value = "warn", "等待绑定"
+            tls_state, tls_value = "warn", i18n.t("diag.tls.value.warn")
         else:
-            tls_state, tls_value = "off", "未启用 TLS"
-        add("tls", "TLS 绑定", tls_state, tls_value,
-            "SSL 上下文需绑定到监听站点；红态常见 WRONG_VERSION_NUMBER / 协议错配。",
+            tls_state, tls_value = "off", i18n.t("diag.tls.value.off")
+        add("tls", i18n.t("diag.tls.label"), tls_state, tls_value,
+            i18n.t("diag.tls.detail"),
             ["windows", "macos", "linux"], "lock-keyhole")
 
         scheme = "https" if https else "http"
-        add("scheme", "协议一致", "ok" if st.get("https_enabled") == https else "warn",
-            f"{scheme.upper()} 一致",
-            "看板二维码、下方地址与实际服务协议一致；黄/红态为 http/https 错配，手机浏览器报 -107 时刷新重扫。",
+        add("scheme", i18n.t("diag.scheme.label"), "ok" if st.get("https_enabled") == https else "warn",
+            i18n.t("diag.scheme.value", scheme=scheme.upper()),
+            i18n.t("diag.scheme.detail"),
             ["windows", "macos", "linux"], "compass")
 
         if not audio_active:
-            au_state, au_value = "off", "待机"
+            au_state, au_value = "off", i18n.t("diag.audio_up.value.off")
         elif peak > 0:
-            au_state, au_value = "ok", f"采集中 · {frames} 分片"
+            au_state, au_value = "ok", i18n.t("diag.audio_up.value.ok", frames=frames)
         else:
-            au_state, au_value = "warn", f"电平为 0 · {frames} 分片"
-        add("audio_up", "音频上行", au_state, au_value,
-            "待机灰 / 采集中绿 / 电平长期为 0 黄 / 分片异常红；核对手机麦克风授权、MediaRecorder 编码与网络抖动。",
+            au_state, au_value = "warn", i18n.t("diag.audio_up.value.warn", frames=frames)
+        add("audio_up", i18n.t("diag.audio_up.label"), au_state, au_value,
+            i18n.t("diag.audio_up.detail"),
             ["windows", "macos", "linux"], "mic")
 
         if not rt.get("enabled"):
-            rt_state, rt_value = "off", "已关闭"
+            rt_state, rt_value = "off", i18n.t("diag.rt_output.value.off")
         elif rt.get("error"):
-            rt_state, rt_value = "error", "输出异常"
+            rt_state, rt_value = "error", i18n.t("diag.rt_output.value.error")
         elif rt.get("device"):
             rt_state, rt_value = "ok", str(rt.get("device"))
         else:
-            rt_state, rt_value = "warn", "部分缺失"
+            rt_state, rt_value = "warn", i18n.t("diag.rt_output.value.warn")
         rt_error = str(rt.get("error") or "").strip()
         rt_code = str(rt.get("error_code") or "").strip()
         rt_phase = str(rt.get("state") or "unknown")
         rt_queued_ms = int(rt.get("queued_ms") or 0)
         if rt_error:
-            rt_detail = f"实时输出异常{f'（{rt_code}）' if rt_code else ''}：{rt_error}；异常会结束当前语音会话并释放热键。"
+            if rt_code:
+                rt_detail = i18n.t("diag.rt_output.detail_error_code",
+                                   code=rt_code, detail=rt_error)
+            else:
+                rt_detail = i18n.t("diag.rt_output.detail_error", detail=rt_error)
         else:
-            rt_detail = (
-                "解码后写入虚拟声卡播放端；灰态为已关闭，黄态部分缺失，红态解码器或输出设备不可用。"
-                f" 当前状态：{rt_phase}，缓冲约 {rt_queued_ms} ms；联动本地驱动卡片核对。"
-            )
-        add("rt_output", "实时输出", rt_state, rt_value, rt_detail,
+            rt_detail = i18n.t("diag.rt_output.detail", phase=rt_phase, queued=rt_queued_ms)
+        add("rt_output", i18n.t("diag.rt_output.label"), rt_state, rt_value, rt_detail,
             ["windows", "macos", "linux"], "speaker")
 
         save_enabled = bool(audio.get("save_enabled"))
-        add("record", "录音落盘", "ok" if save_enabled else "off",
-            "已开启" if save_enabled else "已关闭",
-            "检查落盘开关与 recordings 目录可写；红态为目录不可写或磁盘空间不足，落盘失败不影响控制链路。",
+        add("record", i18n.t("diag.record.label"), "ok" if save_enabled else "off",
+            i18n.t("diag.record.value.ok" if save_enabled else "diag.record.value.off"),
+            i18n.t("diag.record.detail"),
             ["windows", "macos", "linux"], "save")
 
         if not default_input.get("enabled"):
-            mic_state, mic_value = "off", "未启用"
+            mic_state, mic_value = "off", i18n.t("diag.mic.value.off")
         elif default_input.get("switched"):
-            mic_state, mic_value = "ok", "已切换"
+            mic_state, mic_value = "ok", i18n.t("diag.mic.value.ok")
         else:
-            mic_state, mic_value = "warn", "待切换"
-        add("mic_switch", "麦克风切换", mic_state, mic_value,
-            str(default_input.get("message") or "配对后切换、断开/退出恢复；macOS 依赖 SwitchAudioSource，Linux 依赖 pactl。"),
+            mic_state, mic_value = "warn", i18n.t("diag.mic.value.warn")
+        mic_detail = self._localized_message(default_input, i18n.t("diag.mic.detail"))
+        add("mic_switch", i18n.t("diag.mic.label"), mic_state, mic_value, mic_detail,
             ["windows", "macos", "linux"], "slider")
 
         if platform == "windows":
-            perm_state, perm_value, perm_detail = "off", "不适用", "Windows 注入无需额外辅助功能授权。"
+            perm_state, perm_value = "off", i18n.t("diag.permission.value.off")
+            perm_detail = i18n.t("diag.permission.detail.windows")
         elif permission.get("ok"):
-            perm_state, perm_value = "ok", "权限就绪"
-            perm_detail = str(permission.get("message") or "平台注入权限自检通过。")
+            perm_state, perm_value = "ok", i18n.t("diag.permission.value.ok")
+            perm_detail = self._localized_message(permission, i18n.t("diag.permission.detail.ok"))
         else:
-            perm_state, perm_value = "error", "权限未就绪"
-            perm_detail = str(permission.get("message") or "平台注入权限自检未通过。")
-        add("permission", "平台权限", perm_state, perm_value, perm_detail,
+            perm_state, perm_value = "error", i18n.t("diag.permission.value.error")
+            perm_detail = self._localized_message(permission, i18n.t("diag.permission.detail.error"))
+        add("permission", i18n.t("diag.permission.label"), perm_state, perm_value, perm_detail,
             ["windows", "macos", "linux"], "shield")
 
         dstate = str(driver.get("state") or "missing")
         dmap = {"ready": "ok", "partial": "warn", "missing": "error", "unsupported": "off"}
-        dlabel = {"ready": "就绪", "partial": "部分匹配", "missing": "未安装", "unsupported": "不支持"}
-        add("driver", "本地驱动", dmap.get(dstate, "missing"),
-            f"{driver.get('name') or '—'} · {dlabel.get(dstate, dstate)}",
-            str(driver.get("message") or "镜像本地驱动卡片状态；点击聚焦驱动卡片查看下载或命令引导。"),
+        dlabel = (i18n.t(f"diag.driver.state.{dstate}") if i18n.has_key(f"diag.driver.state.{dstate}")
+                  else dstate)
+        add("driver", i18n.t("diag.driver.label"), dmap.get(dstate, "missing"),
+            i18n.t("diag.driver.value", name=driver.get("name") or "—", state=dlabel),
+            self._localized_message(driver, i18n.t("diag.driver.detail")),
             ["windows", "macos", "linux"], "headphones", action="focus:driver")
 
         last = str(st.get("last_instruction") or "—")
-        add("last_cmd", "最近指令", "ok" if st.get("last_instruction") else "off", last,
-            "最近一条键鼠指令与注入结果；注入失败时标红，可核对键码与平台权限。",
+        add("last_cmd", i18n.t("diag.last_cmd.label"), "ok" if st.get("last_instruction") else "off", last,
+            i18n.t("diag.last_cmd.detail"),
             ["windows", "macos", "linux"], "keyboard")
 
         items.extend(self._platform_extra_diagnostics(platform, permission, default_input, driver))
@@ -3672,40 +3962,52 @@ class VobeDashboard:
     def _platform_extra_diagnostics(self, platform: str, permission: dict[str, Any],
                                     default_input: dict[str, Any],
                                     driver: dict[str, Any]) -> list[dict[str, Any]]:
-        """平台专属补充项：只在对应平台展示，复用现有 message 文案。"""
+        """平台专属补充项：只按结构化字段判断，不匹配中文文案子串。"""
         extra: list[dict[str, Any]] = []
-        msg = str(permission.get("message") or "")
-        mic_msg = str(default_input.get("message") or "")
+        msg = self._localized_message(permission)
+        mic_msg = self._localized_message(default_input)
+        perm_code = str(permission.get("message_code") or permission.get("code") or "")
+        mic_code = str(default_input.get("message_code") or "")
+        cli_missing = (
+            bool(default_input.get("cli_missing"))
+            or str(default_input.get("code") or "") == "cli_missing"
+            or mic_code == "msg.di.cli_missing"
+        )
 
         if platform == "macos":
-            if "检测失败" in msg or "OSError" in msg or "框架" in msg:
-                extra.append({"id": "macos_framework", "label": "系统框架加载", "state": "error",
-                              "value": "框架加载失败", "detail": msg, "platforms": ["macos"],
+            framework_failed = perm_code == "msg.perm.macos.error"
+            if framework_failed:
+                extra.append({"id": "macos_framework", "label": i18n.t("diag.macos.framework.label"),
+                              "state": "error", "value": i18n.t("diag.macos.framework.value"),
+                              "detail": msg, "platforms": ["macos"],
                               "icon": "puzzle", "action": "none"})
-            cli_missing = "SwitchAudioSource" in mic_msg
-            extra.append({"id": "macos_cli", "label": "音频 CLI",
-                           "state": "warn" if cli_missing else ("off" if not default_input.get("enabled") else "ok"),
-                           "value": "SwitchAudioSource 缺失" if cli_missing else "SwitchAudioSource 可用",
-                           "detail": mic_msg or "brew install switchaudio-osx；缺失时仅提示，不阻断服务与落盘。",
-                           "platforms": ["macos"], "icon": "slider", "action": "none"})
+            extra.append({"id": "macos_cli", "label": i18n.t("diag.macos.cli.label"),
+                          "state": "warn" if cli_missing else ("off" if not default_input.get("enabled") else "ok"),
+                          "value": i18n.t("diag.macos.cli.value.missing" if cli_missing
+                                          else "diag.macos.cli.value.ok"),
+                          "detail": mic_msg or i18n.t("diag.macos.cli.detail"),
+                          "platforms": ["macos"], "icon": "slider", "action": "none"})
         elif platform == "linux":
-            wayland = "Wayland" in msg or "wayland" in msg
-            lib_missing = any(k in msg for k in ("找不到", "not found", "OSError", "CDLL", "加载失败", "libX"))
-            no_display = "DISPLAY" in msg or "X server" in msg or "无法连接" in msg
+            wayland = perm_code == "msg.perm.linux.wayland"
+            perm_ok = bool(permission.get("ok")) or perm_code == "msg.perm.linux.ready"
             if wayland:
-                inject_state, inject_value, inject_detail = "error", "原生 Wayland 会话", msg
-            elif lib_missing or no_display:
-                inject_state, inject_value, inject_detail = "error", "注入库/显示异常", msg
+                inject_state, inject_value = "error", i18n.t("diag.linux.inject.value.wayland")
+                inject_detail = msg
+            elif not perm_ok:
+                inject_state, inject_value = "error", i18n.t("diag.linux.inject.value.error")
+                inject_detail = msg
             else:
-                inject_state, inject_value, inject_detail = "ok", "X11 XTest 就绪", msg or "X11 会话内注入可用。"
-            extra.append({"id": "linux_inject", "label": "X11 注入", "state": inject_state,
-                           "value": inject_value, "detail": inject_detail, "platforms": ["linux"],
-                           "icon": "mouse", "action": "none"})
-            pactl_missing = "pactl" in mic_msg
-            extra.append({"id": "linux_pactl", "label": "音频 CLI",
-                          "state": "warn" if pactl_missing else ("off" if not default_input.get("enabled") else "ok"),
-                          "value": "pactl 缺失" if pactl_missing else "pactl 可用",
-                          "detail": mic_msg or "安装 pulseaudio-utils 或 pipewire-pulse；缺失时仅提示。",
+                inject_state, inject_value = "ok", i18n.t("diag.linux.inject.value.ok")
+                inject_detail = msg or i18n.t("diag.linux.inject.detail.ok")
+            extra.append({"id": "linux_inject", "label": i18n.t("diag.linux.inject.label"),
+                          "state": inject_state, "value": inject_value,
+                          "detail": inject_detail, "platforms": ["linux"],
+                          "icon": "mouse", "action": "none"})
+            extra.append({"id": "linux_pactl", "label": i18n.t("diag.linux.pactl.label"),
+                          "state": "warn" if cli_missing else ("off" if not default_input.get("enabled") else "ok"),
+                          "value": i18n.t("diag.linux.pactl.value.missing" if cli_missing
+                                          else "diag.linux.pactl.value.ok"),
+                          "detail": mic_msg or i18n.t("diag.linux.pactl.detail"),
                           "platforms": ["linux"], "icon": "slider", "action": "none"})
         return extra
 
@@ -3714,9 +4016,9 @@ class VobeDashboard:
         warn = sum(1 for i in items if i["state"] == "warn")
         error = sum(1 for i in items if i["state"] == "error")
         off_info = sum(1 for i in items if i["state"] in ("off", "info"))
-        self._sum_ok.configure(text=f"{ok + off_info} 正常")
-        self._sum_warn.configure(text=f"{warn} 告警")
-        self._sum_error.configure(text=f"{error} 异常")
+        self._sum_ok.configure(text=i18n.t("drawer.count.ok", count=ok + off_info))
+        self._sum_warn.configure(text=i18n.t("drawer.count.warn", count=warn))
+        self._sum_error.configure(text=i18n.t("drawer.count.error", count=error))
 
         current = str(self.status.get("platform") or "").lower()
         cols = 5 if getattr(self, "_compact", False) else 6
@@ -3980,7 +4282,7 @@ class VobeDashboard:
             widget.bind("<Leave>", lambda _e, r=refs: self._hide_tooltip())
         if item.get("action") == "focus:driver":
             for widget in (frame, tag, name, value, dot):
-                widget.bind("<Button-1>", lambda _e: self.append_log("聚焦本地驱动卡片"))
+                widget.bind("<Button-1>", lambda _e: self.append_log("log.driver.focus"))
         return refs
 
     def _update_pill(self, pill: dict[str, Any], item: dict[str, Any], current_platform: str) -> None:
@@ -3990,7 +4292,8 @@ class VobeDashboard:
         self._set_dot(pill["dot"], color)
         platforms = list(item["platforms"] or [])
         if len(platforms) == 1 and platforms[0] in ("macos", "linux"):
-            tag_text = self._PLATFORM_TAGS.get(platforms[0], platforms[0]) + " 专属"
+            tag_text = i18n.t("drawer.pill.platform_exclusive",
+                              platform=self._PLATFORM_TAGS.get(platforms[0], platforms[0]))
         else:
             tag_text = "·".join(self._DIAG_PLATFORM_TAGS.get(p, p) for p in platforms)
         pill["tag"].configure(text=tag_text, fg=COLORS["text_2"])
@@ -4019,26 +4322,74 @@ class VobeDashboard:
             self._tooltip = None
 
     LOG_MAX_LINES = 400
+    LOG_HISTORY_MAX = 400
 
-    def append_log(self, message: str) -> None:
-        # 服务线程/托盘线程调用时只入队，由主线程定时消费，避免跨线程操作 Tk 引起卡顿。
+    def append_log(self, code: str, /, **params: Any) -> None:
+        """写入一条事件代码日志；非主线程只入队，由 _drain_ui_events 在主线程消费。"""
+        entry = {"code": str(code), "params": dict(params)}
         if threading.current_thread() is not threading.main_thread():
             try:
-                self._log_queue.put_nowait(message)
+                self._log_queue.put_nowait(entry)
             except queue.Full:
                 pass
             return
-        self._append_log_main(message)
+        self._append_log_main(entry)
 
-    def _append_log_main(self, message: str) -> None:
+    def append_log_raw(self, message: str) -> None:
+        """兼容旧调用：直接写入已本地化/原始文本日志。"""
+        entry = {"code": "", "params": {}, "raw": str(message)}
+        if threading.current_thread() is not threading.main_thread():
+            try:
+                self._log_queue.put_nowait(entry)
+            except queue.Full:
+                pass
+            return
+        self._append_log_main(entry)
+
+    def _format_log_entry(self, record: dict[str, Any]) -> str:
+        code = str(record.get("code") or "")
+        params = record.get("params") or {}
+        if code:
+            text = i18n.render(code, params, self._locale_for_text())
+        else:
+            text = str(record.get("raw") or "")
+        return f"[{record.get('ts', '')}] {text}"
+
+    def _append_log_main(self, entry: Any) -> None:
+        if isinstance(entry, str):
+            entry = {"code": "", "params": {}, "raw": entry}
+        if not isinstance(entry, dict):
+            entry = {"code": "", "params": {}, "raw": str(entry)}
+        record = {
+            "ts": time.strftime("%H:%M:%S"),
+            "code": str(entry.get("code") or ""),
+            "params": dict(entry.get("params") or {}),
+            "raw": str(entry.get("raw") or ""),
+        }
+        self._log_entries.append(record)
+        if len(self._log_entries) > self.LOG_HISTORY_MAX:
+            del self._log_entries[:-self.LOG_HISTORY_MAX]
+        if getattr(self, "log_text", None) is None:
+            return
         self.log_text.configure(state="normal")
-        self.log_text.insert("end", f"[{time.strftime('%H:%M:%S')}] {message}\n")
+        self.log_text.insert("end", self._format_log_entry(record) + "\n")
         try:
             line_count = int(self.log_text.index("end-1c").split(".")[0])
             if line_count > self.LOG_MAX_LINES:
                 self.log_text.delete("1.0", f"{line_count - self.LOG_MAX_LINES + 1}.0")
         except Exception:
             pass
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    def _render_log_history(self) -> None:
+        """界面重建（主题/语言切换）后按当前 locale 重绘结构化日志缓存。"""
+        if getattr(self, "log_text", None) is None:
+            return
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        for record in self._log_entries[-self.LOG_MAX_LINES:]:
+            self.log_text.insert("end", self._format_log_entry(record) + "\n")
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
@@ -4070,12 +4421,12 @@ class VobeDashboard:
             pass
 
     def run(self) -> None:
-        self.append_log("run 进入，准备启动服务线程")
+        self.append_log("log.app.run_enter")
         self.start_server()
         self._start_tray()
         if self._tray is not None:
-            self.append_log("系统托盘图标已启用，关闭窗口将退出程序；可用顶部「隐藏主界面」或托盘菜单切换显隐")
-        self.append_log("VOBE 服务与看板已启动，等待手机扫码连接。")
+            self.append_log("log.tray.enabled")
+        self.append_log("log.app.dashboard_started")
         self.root.after(800, self.poll_status)
         self.root.after(150, self._drain_ui_events)
         self.root.after(250, self._poll_show_event)
@@ -4099,19 +4450,22 @@ def run_dashboard() -> None:
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
         logger.addHandler(handler)
     # 冻结进程内先在主线程完成服务对象构造（含证书兜底），再交给 Tk 看板与服务线程。
+    from . import i18n
     from .server import create_app
+    i18n.initialize(cfg.get("locale", "auto"), logger)
     _bootstrap_app = create_app(cfg, logger)
     _server = server_of(_bootstrap_app)
     try:
         if _server is not None:
             _server.log_startup(f"run_dashboard app={id(_bootstrap_app)} server={id(_server)}")
-            _server.mark_entry("dashboard.run_dashboard 看板入口")
+            _server.mark_entry("dashboard.run_dashboard entry")
         VobeDashboard(cfg, logger, _bootstrap_app, show_event).run()
     except Exception as exc:
         detail = traceback.format_exc()
         if _server is not None:
             _server.set_startup_error(detail)
-        logger.exception("看板启动失败: %s", exc)
+        i18n.log_event(logger, "error", "log.app.start_failed",
+                       {"detail": str(exc)}, exc_info=True)
         raise
 
 

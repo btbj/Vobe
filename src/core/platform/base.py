@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
+from ... import i18n
+
 # 统一修饰键规范名：ctrl / shift / alt / win / cmd
 MODIFIER_ALIASES = {
     "ctrl": "ctrl",
@@ -92,7 +94,7 @@ class PlatformBackend(ABC):
     """键鼠与音频设备能力契约。"""
 
     platform_name: str = "unknown"
-    display_name: str = "未知平台"
+    display_name: str = "Unknown platform"
 
     @abstractmethod
     def move_relative(self, dx: int, dy: int) -> None:
@@ -122,17 +124,17 @@ class PlatformBackend(ABC):
         """断线兜底释放，默认无额外动作。"""
 
     def permission_status(self) -> tuple[bool, str]:
-        """平台注入权限自检。返回 (是否就绪, 状态文案)。"""
-        return True, "无需额外权限"
+        """平台注入权限自检。返回 (是否就绪, 状态文案)；文案携带 message_code/params。"""
+        return True, i18n.LocalizedText("msg.perm.generic.ready")
 
     # ---- 音频端点能力（可选，二期） ----
     def switch_default_input(self, keyword: str) -> tuple[bool, str]:
         """把系统默认麦克风切到名称包含 keyword 的录音端。返回 (成功, 状态文案)。"""
-        return False, "当前平台未实现默认麦克风切换"
+        return False, i18n.LocalizedText("msg.di.not_implemented")
 
     def restore_default_input(self) -> tuple[bool, str]:
         """恢复连接前的默认麦克风。"""
-        return True, "未改动默认麦克风"
+        return True, i18n.LocalizedText("msg.di.untouched")
 
     def list_input_devices(self) -> list[str]:
         """列出可用录音端点友好名（诊断用）。"""

@@ -51,7 +51,7 @@ a = Analysis(
     ['app.py'],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[('static', 'static'), ('assets', 'assets')],
+    datas=[('static', 'static'), ('assets', 'assets'), ('src/i18n/locales', 'i18n/locales')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

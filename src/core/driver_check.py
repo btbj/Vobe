@@ -19,6 +19,7 @@ import sys
 import webbrowser
 from typing import Any
 
+from .. import i18n
 from .platform.factory import platform_key
 
 GUIDES: dict[str, dict[str, Any]] = {
@@ -33,7 +34,7 @@ GUIDES: dict[str, dict[str, Any]] = {
         "expected": ["BlackHole 2ch"],
     },
     "linux": {
-        "name": "PulseAudio 虚拟 sink",
+        "name": "PulseAudio virtual sink",
         "guide_url": "https://www.freedesktop.org/wiki/Software/PulseAudio/",
         "expected": ["vobe_sink", "vobe_sink.monitor"],
     },
@@ -47,11 +48,11 @@ def _sounddevice_lists() -> tuple[list[str], list[str], str]:
     try:
         import sounddevice as sd  # type: ignore
     except Exception as exc:
-        return [], [], f"sounddevice 不可用: {exc}"
+        return [], [], f"sounddevice unavailable: {exc}"
     try:
         devices = sd.query_devices()
     except Exception as exc:
-        return [], [], f"枚举音频设备失败: {exc}"
+        return [], [], f"audio device enumeration failed: {exc}"
     outs: list[str] = []
     ins: list[str] = []
     for dev in devices:
@@ -78,12 +79,12 @@ def _match(keyword: str, devices: list[str]) -> list[str]:
 def _pactl(*args: str) -> tuple[int, str, str]:
     exe = shutil.which("pactl")
     if not exe:
-        return 127, "", "未找到 pactl 命令（需要 PulseAudio 或 PipeWire-pulse）"
+        return 127, "", "pactl not found (requires PulseAudio or PipeWire-pulse)"
     try:
         res = subprocess.run([exe, *args], capture_output=True, text=True, timeout=5)
         return res.returncode, res.stdout, res.stderr.strip()
     except Exception as exc:
-        return 1, "", f"pactl 调用失败: {exc}"
+        return 1, "", f"pactl call failed: {exc}"
 
 
 def _short_pactl_names(kind: str) -> list[str]:
@@ -125,12 +126,26 @@ def _inspect_sounddevice(platform: str, cfg: dict) -> dict[str, Any]:
     matched = [name for name in matched if not (name in seen or seen.add(name))]
 
     state = "ready" if ready else ("partial" if matched else "missing")
+    matched_text = " · ".join(matched)
+    missing_expected = [ep for ep in expected if ep.lower() not in matched_text.lower()]
+    missing_text = " · ".join(missing_expected) or "-"
 
-    if matched:
-        message = f"已识别：{' · '.join(matched)}" if state == "ready" \
-            else f"仅匹配到：{' · '.join(matched)}，请检查另一端或配置关键字"
+    if state == "ready":
+        message_code = "driver.state.ready"
+        params = {"name": guide["name"], "matched": matched_text}
+    elif state == "partial":
+        message_code = "driver.state.partial"
+        params = {
+            "name": guide["name"],
+            "matched": matched_text,
+            "missing": missing_text,
+        }
+    elif err:
+        message_code = "driver.state.missing_error"
+        params = {"name": guide["name"], "detail": err, "missing": " · ".join(expected)}
     else:
-        message = err or f"未找到匹配设备（关键字 {out_kw} / {in_kw}）"
+        message_code = "driver.state.missing"
+        params = {"name": guide["name"], "missing": " · ".join(expected)}
 
     return {
         "platform": platform,
@@ -139,7 +154,10 @@ def _inspect_sounddevice(platform: str, cfg: dict) -> dict[str, Any]:
         "state": state,
         "endpoints": expected,
         "matched": matched,
-        "message": message,
+        "missing": missing_expected,
+        "message_code": message_code,
+        "params": params,
+        "message": i18n.LocalizedText(message_code, params),
         "guide_url": guide["guide_url"],
         "guide_cmd": None,
         "uninstall": _uninstall_descriptor(platform),
@@ -159,10 +177,25 @@ def _inspect_linux(cfg: dict) -> dict[str, Any]:
 
     state = "ready" if len(matched_names) >= 2 else ("partial" if matched_names else "missing")
     _, _, pactl_err = _pactl("info")
-    if matched_names:
-        message = f"已识别：{' · '.join(matched_names)}"
+    matched_text = " · ".join(matched_names)
+    missing_expected = [ep for ep in expected if ep not in matched_names]
+    missing_text = " · ".join(missing_expected) or "-"
+    if state == "ready":
+        message_code = "driver.state.ready"
+        params = {"name": guide["name"], "matched": matched_text}
+    elif state == "partial":
+        message_code = "driver.state.partial"
+        params = {
+            "name": guide["name"],
+            "matched": matched_text,
+            "missing": missing_text,
+        }
+    elif pactl_err:
+        message_code = "driver.state.missing_error"
+        params = {"name": guide["name"], "detail": pactl_err, "missing": " · ".join(expected)}
     else:
-        message = pactl_err or f"未找到虚拟 sink（关键字 {kw}）"
+        message_code = "driver.state.missing"
+        params = {"name": guide["name"], "missing": " · ".join(expected)}
 
     guide_cmd = (
         "pactl load-module module-null-sink sink_name=vobe_sink "
@@ -176,7 +209,10 @@ def _inspect_linux(cfg: dict) -> dict[str, Any]:
         "state": state,
         "endpoints": expected,
         "matched": matched_names,
-        "message": message,
+        "missing": missing_expected,
+        "message_code": message_code,
+        "params": params,
+        "message": i18n.LocalizedText(message_code, params),
         "guide_url": guide["guide_url"],
         "guide_cmd": guide_cmd,
         "uninstall": _uninstall_descriptor("linux"),
@@ -241,24 +277,30 @@ def _uninstall_descriptor(platform: str) -> dict[str, Any]:
         return {
             "supported": True,
             "kind": "uninstaller",
-            "label": "卸载 VB-Cable",
-            "hint": "卸载后需重启电脑或重启 Windows 音频服务生效",
+            "label": "卸载 VB-Cable",  # i18n-allow: legacy compatibility field (UI renders label_code)
+            "label_code": "driver.uninstall.label.windows",
+            "hint": "卸载后需重启电脑或重启 Windows 音频服务生效",  # i18n-allow: legacy compatibility field (UI renders hint_code)
+            "hint_code": "driver.uninstall.hint.windows",
             "uninstall_string": _find_windows_uninstaller(),
         }
     if platform == "macos":
         return {
             "supported": True,
             "kind": "command",
-            "label": "复制卸载命令",
-            "hint": "BlackHole 由 Homebrew 安装时可用此命令移除，执行后需重启 coreaudiod",
+            "label": "复制卸载命令",  # i18n-allow: legacy compatibility field (UI renders label_code)
+            "label_code": "driver.card.uninstall_copy",
+            "hint": "BlackHole 由 Homebrew 安装时可用此命令移除，执行后需重启 coreaudiod",  # i18n-allow: legacy compatibility field (UI renders hint_code)
+            "hint_code": "driver.uninstall.hint.macos",
             "command": "brew uninstall blackhole-2ch",
         }
     if platform == "linux":
         return {
             "supported": True,
             "kind": "action",
-            "label": "移除虚拟 sink",
-            "hint": "移除后 vobe_sink 及其 monitor 录音源将从音频系统消失",
+            "label": "移除虚拟 sink",  # i18n-allow: legacy compatibility field (UI renders label_code)
+            "label_code": "driver.uninstall.label.linux",
+            "hint": "移除后 vobe_sink 及其 monitor 录音源将从音频系统消失",  # i18n-allow: legacy compatibility field (UI renders hint_code)
+            "hint_code": "driver.uninstall.hint.linux",
             "command": None,
         }
     return {"supported": False, "kind": "none", "label": "", "hint": "", "command": None}
@@ -268,14 +310,19 @@ def inspect_driver(cfg: dict) -> dict[str, Any]:
     """检测当前平台的声卡桥接驱动，返回状态描述字典。"""
     platform = platform_key()
     if platform not in GUIDES:
+        message_code = "driver.state.unsupported"
+        params: dict[str, Any] = {}
         return {
             "platform": platform,
             "id": platform,
-            "name": "未知平台",
+            "name": "Unknown platform",
             "state": "unsupported",
             "endpoints": [],
             "matched": [],
-            "message": "当前平台暂不提供声卡桥接驱动检测",
+            "missing": [],
+            "message_code": message_code,
+            "params": params,
+            "message": i18n.LocalizedText(message_code, params),
             "guide_url": None,
             "guide_cmd": None,
             "uninstall": {"supported": False, "kind": "none", "label": "", "hint": "", "command": None},
@@ -286,6 +333,8 @@ def inspect_driver(cfg: dict) -> dict[str, Any]:
         return _inspect_sounddevice(platform, cfg)
     except Exception as exc:  # 检测异常不影响主服务
         guide = GUIDES[platform]
+        message_code = "driver.state.error"
+        params = {"detail": str(exc)}
         return {
             "platform": platform,
             "id": platform,
@@ -293,7 +342,10 @@ def inspect_driver(cfg: dict) -> dict[str, Any]:
             "state": "missing",
             "endpoints": guide["expected"],
             "matched": [],
-            "message": f"驱动检测异常: {exc}",
+            "missing": list(guide["expected"]),
+            "message_code": message_code,
+            "params": params,
+            "message": i18n.LocalizedText(message_code, params),
             "guide_url": guide["guide_url"],
             "guide_cmd": None,
             "uninstall": _uninstall_descriptor(platform),
@@ -304,7 +356,9 @@ def _unload_linux_sink() -> tuple[bool, str]:
     """卸载 vobe_sink 对应的 null-sink 模块（按模块编号精确卸载）。"""
     code, out, err = _pactl("list", "short", "modules")
     if code != 0:
-        return False, err or "无法列出 PulseAudio 模块"
+        if err:
+            return False, err
+        return False, i18n.LocalizedText("driver.uninstall.linux_list_failed")
     target_idx: str | None = None
     for line in out.splitlines():
         parts = line.split("\t")
@@ -316,11 +370,13 @@ def _unload_linux_sink() -> tuple[bool, str]:
             target_idx = parts[0].strip()
             break
     if target_idx is None:
-        return False, "未找到 vobe_sink 对应的虚拟 sink 模块"
+        return False, i18n.LocalizedText("driver.uninstall.linux_missing_module")
     code, _, err = _pactl("unload-module", target_idx)
     if code != 0:
-        return False, err or f"卸载模块失败（exit={code}）"
-    return True, "已移除 vobe_sink 虚拟 sink 及其 monitor 录音源"
+        if err:
+            return False, err
+        return False, i18n.LocalizedText("driver.uninstall.linux_unload_failed", {"code": code})
+    return True, i18n.LocalizedText("driver.uninstall.linux_unloaded")
 
 
 def uninstall_driver(desc: dict[str, Any]) -> tuple[bool, str]:
@@ -328,24 +384,24 @@ def uninstall_driver(desc: dict[str, Any]) -> tuple[bool, str]:
     platform = desc.get("platform", "")
     uninstall = desc.get("uninstall") or {}
     if not uninstall.get("supported"):
-        return False, "当前平台不提供一键卸载"
+        return False, i18n.LocalizedText("driver.uninstall.unsupported")
 
     if platform == "windows":
         uninstall_string = uninstall.get("uninstall_string")
         if uninstall_string:
             try:
                 subprocess.Popen(uninstall_string, shell=True)
-                return True, "已启动系统卸载程序，请在弹出窗口中完成卸载"
+                return True, i18n.LocalizedText("driver.uninstall.started")
             except Exception as exc:
-                return False, f"启动卸载程序失败: {exc}"
+                return False, i18n.LocalizedText("driver.uninstall.start_failed", {"detail": str(exc)})
         webbrowser.open("ms-settings:appsfeatures")
-        return True, "已打开系统已安装应用列表，请找到 VB-Cable 后卸载"
+        return True, i18n.LocalizedText("driver.uninstall.apps_opened")
 
     if platform == "macos":
         command = uninstall.get("command") or ""
-        return True, f"卸载命令：{command}（终端执行后需 sudo killall coreaudiod）"
+        return True, i18n.LocalizedText("driver.uninstall.macos_command", {"command": command})
 
     if platform == "linux":
         return _unload_linux_sink()
 
-    return False, "当前平台不支持卸载"
+    return False, i18n.LocalizedText("driver.uninstall.unsupported_platform")

@@ -5,6 +5,8 @@ from __future__ import annotations
 import hmac
 import secrets
 
+from . import i18n
+
 
 class AuthSession:
     """单条 WebSocket 连接的鉴权状态。"""
@@ -25,4 +27,4 @@ class AuthSession:
 
     def require_auth(self) -> None:
         if not self.authenticated:
-            raise PermissionError("未通过配对鉴权")
+            raise PermissionError(i18n.LocalizedText("err.not_authenticated"))

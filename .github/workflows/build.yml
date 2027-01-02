@@ -45,6 +45,9 @@ jobs:
       - name: Syntax check
         run: python -m compileall -q src app.py selftest.py tools
 
+      - name: i18n gate
+        run: python tools/check_i18n.py
+
       - name: Unit tests
         run: python -m unittest discover -s tests -v
 

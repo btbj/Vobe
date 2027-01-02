@@ -25,7 +25,7 @@
   </script>
   <title>VOBE</title>
   <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=20270102-theme">
+  <link rel="stylesheet" href="/static/style.css?v=20270102-m3">
 </head>
 <body>
   <!-- ICON-SPRITE:START -->
@@ -55,18 +55,21 @@
   </svg>
   <!-- ICON-SPRITE:END -->
 
+  <!-- I18N-FALLBACK:START
+       以下静态节点保留中文兜底文本；/api/i18n/{locale} 拉取成功后由 app.js applyLocale() 统一覆盖。
+       运行时动态文案由 app.js 的 t() / 事件码映射生成，不在此块中重复维护。 -->
   <main class="app" id="app">
     <header class="m-top">
       <div class="m-status" id="status-box">
         <span class="dot" id="status-dot"></span>
-        <span id="status-text">连接中...</span>
+        <span id="status-text" data-i18n="h5.status.connecting">连接中...</span>
       </div>
       <span class="m-addr" id="server-addr">--</span>
-      <button class="icon-btn" id="theme-btn" title="切换日 / 夜主题" aria-label="切换主题">
+      <button class="icon-btn" id="theme-btn" type="button" title="切换日 / 夜主题" aria-label="切换日 / 夜主题" data-i18n-attr="title:h5.theme.toggle,aria-label:h5.theme.toggle">
         <svg class="ic" id="icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
         <svg class="ic" id="icon-sun" hidden aria-hidden="true"><use href="#i-sun"/></svg>
       </button>
-      <button class="icon-btn" id="settings-btn" title="设置" aria-label="设置">
+      <button class="icon-btn" id="settings-btn" type="button" title="设置" aria-label="设置" data-i18n-attr="title:h5.top.settings,aria-label:h5.top.settings">
         <svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg>
       </button>
     </header>
@@ -75,37 +78,40 @@
       <div class="banner hidden" id="status-banner" role="alert">
         <svg class="ic" id="banner-icon" aria-hidden="true"><use href="#i-triangle-alert"/></svg>
         <div class="banner-body">
-          <span id="banner-title">提示</span>
+          <span id="banner-title" data-i18n="h5.banner.default_title">提示</span>
           <div class="banner-code" id="banner-code"></div>
         </div>
       </div>
 
       <div class="track-area">
-        <div class="trackpad" id="touchpad" aria-label="触控板">
+        <div class="trackpad" id="touchpad" aria-label="触控板" data-i18n-attr="aria-label:h5.track.aria">
           <svg class="cross" aria-hidden="true"><path d="M12 2v20M2 12h20"/></svg>
-          <div class="track-hint" id="touch-hint">单指滑动移动 · 轻点左键<br>双指轻点右键</div>
+          <div class="track-hint" id="touch-hint">
+            <span data-i18n="h5.track.hint1">单指滑动移动 · 轻点左键</span><br>
+            <span data-i18n="h5.track.hint2">双指轻点右键</span>
+          </div>
         </div>
-        <div class="wheel" id="wheelbar" aria-label="滚轮条">
+        <div class="wheel" id="wheelbar" aria-label="滚轮条" data-i18n-attr="aria-label:h5.wheel.aria">
           <span class="wheel-arrow"><svg class="ic" aria-hidden="true"><use href="#i-chevron-up"/></svg></span>
           <div class="wheel-rail"><div class="wheel-thumb" id="wheel-thumb"></div></div>
-          <span class="wl">滚轮</span>
+          <span class="wl" data-i18n="h5.wheel.label">滚轮</span>
           <span class="wheel-arrow"><svg class="ic" aria-hidden="true"><use href="#i-chevron-down"/></svg></span>
         </div>
       </div>
 
-      <section class="shortcuts" id="key-grid"></section>
+      <section class="shortcuts" id="key-grid" aria-label="快捷键" data-i18n-attr="aria-label:h5.keys.aria"></section>
 
       <section class="voice-area">
         <div class="level" id="level-meter" aria-hidden="true"></div>
-        <button class="voice-btn" id="mic-btn" disabled>
+        <button class="voice-btn" id="mic-btn" type="button" disabled>
           <span class="mic-icon"><svg class="ic" aria-hidden="true"><use href="#i-mic"/></svg></span>
-          <span id="mic-label">连接后按住说话</span>
+          <span id="mic-label" data-i18n="h5.voice.hold_after_connect">连接后按住说话</span>
         </button>
         <div class="voice-meta">
-          <span id="audio-info">WebM/Opus · 已传 0 分片</span>
-          <span id="audio-stats">待机</span>
+          <span id="audio-info" data-i18n="h5.audio.sent_zero">WebM/Opus · 已传 0 分片</span>
+          <span id="audio-stats" data-i18n="h5.stats.idle">待机</span>
         </div>
-        <div class="ime-tag" id="ime-tag">语音热键：未启用</div>
+        <div class="ime-tag" id="ime-tag" data-i18n="h5.voice.hotkey_off">语音热键：未启用</div>
       </section>
     </main>
 
@@ -121,51 +127,56 @@
             <circle cx="16" cy="25" r="2.7" fill="var(--accent)"/>
             <circle cx="16" cy="25" r="1.1" fill="var(--canvas)"/>
           </svg>
-          <h3>连接与设置</h3>
+          <h3 data-i18n="h5.drawer.title">连接与设置</h3>
         </div>
       </div>
       <div class="drawer-body">
         <div class="set-row">
-          <div class="info"><div class="t">配对码</div><div class="s">看板当前 6 位码</div></div>
-          <input id="pair-input" class="val pin-input" inputmode="numeric" maxlength="6" autocomplete="off">
+          <div class="info"><div class="t" data-i18n="h5.settings.pair.title">配对码</div><div class="s" data-i18n="h5.settings.pair.desc">看板当前 6 位码</div></div>
+          <input id="pair-input" class="val pin-input" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="6 位配对码" data-i18n-attr="aria-label:h5.settings.pair.aria">
         </div>
         <div class="set-row">
-          <div class="info"><div class="t">鼠标灵敏度</div><div class="s">范围 0.2 – 3.0</div></div><span class="val" id="sens-value">1.0×</span>
+          <div class="info"><div class="t" data-i18n="h5.settings.sens.title">鼠标灵敏度</div><div class="s" data-i18n="h5.settings.sens.desc">范围 0.2 – 3.0</div></div><span class="val" id="sens-value">1.0×</span>
         </div>
         <div class="drawer-slider-row">
-          <input type="range" id="sens-range" min="0.2" max="3" step="0.1" value="1.0" aria-label="鼠标灵敏度">
+          <input type="range" id="sens-range" min="0.2" max="3" step="0.1" value="1.0" aria-label="鼠标灵敏度" data-i18n-attr="aria-label:h5.settings.sens.title">
         </div>
         <div class="set-row">
-          <div class="info"><div class="t">滚轮灵敏度</div><div class="s">范围 0.5 – 4.0</div></div><span class="val" id="wheel-value">1.5×</span>
+          <div class="info"><div class="t" data-i18n="h5.settings.wheel.title">滚轮灵敏度</div><div class="s" data-i18n="h5.settings.wheel.desc">范围 0.5 – 4.0</div></div><span class="val" id="wheel-value">1.5×</span>
         </div>
         <div class="drawer-slider-row">
-          <input type="range" id="wheel-range" min="0.5" max="4" step="0.1" value="1.5" aria-label="滚轮灵敏度">
+          <input type="range" id="wheel-range" min="0.5" max="4" step="0.1" value="1.5" aria-label="滚轮灵敏度" data-i18n-attr="aria-label:h5.settings.wheel.title">
         </div>
         <div class="set-row">
-          <div class="info"><div class="t">已连接设备</div><div class="s">当前唯一语音持有者</div></div><span class="val" id="drawer-clients">0</span>
+          <div class="info"><div class="t" data-i18n="h5.settings.clients.title">已连接设备</div><div class="s" data-i18n="h5.settings.clients.desc">当前唯一语音持有者</div></div><span class="val" id="drawer-clients">0</span>
         </div>
         <div class="set-row">
-          <div class="info"><div class="t">平台</div><div class="s">当前电脑端系统</div></div><span class="val" id="drawer-platform">--</span>
+          <div class="info"><div class="t" data-i18n="h5.settings.platform.title">平台</div><div class="s" data-i18n="h5.settings.platform.desc">当前电脑端系统</div></div><span class="val" id="drawer-platform">--</span>
+        </div>
+        <div class="set-row" id="language-row">
+          <div class="info"><div class="t" data-i18n="h5.settings.language.title">语言</div><div class="s" data-i18n="h5.settings.language.desc">两端界面语言保持一致</div></div>
+          <button class="val lang-btn" id="lang-btn" type="button" title="切换界面语言" aria-label="切换界面语言" data-i18n-attr="title:h5.settings.language.switch,aria-label:h5.settings.language.switch">中文</button>
         </div>
         <div class="set-row">
-          <div class="info"><div class="t">默认麦克风</div><div class="s">配对时自动切换到虚拟录音端</div></div>
-          <button class="switch" id="drawer-mic-switch" type="button" aria-pressed="false" aria-label="默认麦克风切换"></button>
+          <div class="info"><div class="t" data-i18n="h5.settings.mic.title">默认麦克风</div><div class="s" data-i18n="h5.settings.mic.desc">配对时自动切换到虚拟录音端</div></div>
+          <button class="switch" id="drawer-mic-switch" type="button" aria-pressed="false" aria-label="默认麦克风切换" data-i18n-attr="aria-label:h5.settings.mic.aria"></button>
         </div>
         <div class="set-row">
-          <div class="info"><div class="t">虚拟声卡输出</div><div class="s">CABLE Output · 输入法录音端</div></div><span class="val" id="drawer-rt-output">--</span>
+          <div class="info"><div class="t" data-i18n="h5.settings.output.title">虚拟声卡输出</div><div class="s"><span id="drawer-rt-device">CABLE Output</span> · <span data-i18n="h5.settings.output.role">输入法录音端</span></div></div><span class="val" id="drawer-rt-output">--</span>
         </div>
         <div class="set-row">
-          <div class="info"><div class="t">麦克风权限</div><div class="s">浏览器录音权限</div></div><span class="val" id="mic-permission">检测中</span>
+          <div class="info"><div class="t" data-i18n="h5.settings.permission.title">麦克风权限</div><div class="s" data-i18n="h5.settings.permission.desc">浏览器录音权限</div></div><span class="val" id="mic-permission" data-i18n="h5.permission.checking">检测中</span>
         </div>
-        <p class="drawer-note" id="security-note">若当前为 HTTP 且浏览器禁止录音，触控板与快捷键仍可使用；语音输入需启用 HTTPS 或更换支持局域网 HTTP 录音的浏览器。</p>
+        <p class="drawer-note" id="security-note" data-i18n="h5.settings.security_note">若当前为 HTTP 且浏览器禁止录音，触控板与快捷键仍可使用；语音输入需启用 HTTPS 或更换支持局域网 HTTP 录音的浏览器。</p>
       </div>
       <div class="drawer-foot">
-        <button class="btn-danger" id="reconnect-btn">
-          <svg class="ic" aria-hidden="true"><use href="#i-refresh-cw"/></svg>断开并重连
+        <button class="btn-danger" id="reconnect-btn" type="button">
+          <svg class="ic" aria-hidden="true"><use href="#i-refresh-cw"/></svg><span data-i18n="h5.drawer.reconnect">断开并重连</span>
         </button>
       </div>
     </aside>
   </main>
-  <script src="/static/app.js?v=20270102-theme"></script>
+  <!-- I18N-FALLBACK:END -->
+  <script src="/static/app.js?v=20270102-m3"></script>
 </body>
 </html>

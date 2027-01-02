@@ -11,6 +11,7 @@ import logging
 from ctypes import wintypes
 
 from .base import PlatformBackend
+from ... import i18n
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 
@@ -130,7 +131,7 @@ def _vk_for(name: str) -> int:
             return ord(key.upper())
         if "0" <= key <= "9":
             return ord(key)
-    raise ValueError(f"无法识别的按键: {name}")
+    raise ValueError(f"Unsupported key: {name}")
 
 
 def _send(events: list[INPUT]) -> None:
@@ -223,6 +224,9 @@ class WindowsBackend(PlatformBackend):
             _key_event(MODIFIER_VK[mod], key_up=True)
 
     # ---- 默认麦克风切换（二期，纯 ctypes/COM） ----
+    def permission_status(self) -> tuple[bool, str]:
+        return True, i18n.LocalizedText("msg.perm.windows.ready")
+
     def _audio_input(self, keyword: str):
         from .windows_audio import DefaultAudioInput
 
@@ -230,6 +234,8 @@ class WindowsBackend(PlatformBackend):
         if helper is None:
             helper = DefaultAudioInput(logging.getLogger("vobe"), keyword)
             self._default_audio = helper
+        elif str(keyword or "").strip():
+            helper.set_input_keyword(keyword)
         return helper
 
     def switch_default_input(self, keyword: str) -> tuple[bool, str]:
@@ -238,7 +244,7 @@ class WindowsBackend(PlatformBackend):
     def restore_default_input(self) -> tuple[bool, str]:
         helper = getattr(self, "_default_audio", None)
         if helper is None:
-            return True, "未改动默认麦克风"
+            return True, i18n.LocalizedText("msg.di.untouched")
         return helper.restore()
 
     def list_input_devices(self) -> list[str]:

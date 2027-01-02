@@ -8,7 +8,7 @@ from pathlib import Path
 
 from aiohttp import ClientSession, WSMsgType, WSServerHandshakeError
 
-from src import config
+from src import config, i18n
 from src.server import create_app
 
 
@@ -26,6 +26,7 @@ async def main() -> None:
 
     logger = logging.getLogger("vobe-selftest")
     logger.addHandler(logging.StreamHandler())
+    i18n.initialize(cfg.get("locale", "auto"), logger)
     app = create_app(cfg, logger)
 
     runner = __import__("aiohttp").web.AppRunner(app)
@@ -40,6 +41,8 @@ async def main() -> None:
             public = await resp.json()
             assert public["version"]
             assert public["shortcuts"]
+            assert public["locale"] in ("zh-CN", "en-US")
+            assert public["available_locales"] == ["zh-CN", "en-US"]
             assert public["connected"] == 0
             assert "wheel_ratio" in public["mouse"]
             assert "default_input" in public and "audio_uplink" in public
@@ -61,10 +64,24 @@ async def main() -> None:
             assert "audio_routing" in status and "audio_driver" in status
             assert "level" in status["audio"] and "rt_output" in status["audio"]
             assert status["audio_uplink"]["active"] is False
+            assert status["locale"] == public["locale"]
+            assert status["available_locales"] == ["zh-CN", "en-US"]
             assert isinstance(status.get("has_cert"), bool)
             for key in ("clients", "config_path", "base_dir", "cert_pair", "startup_log", "entry_marks", "cert_debug"):
                 assert key not in status, f"本机状态不应包含调试字段 {key}"
             print("OK 本机状态接口:", status["platform"])
+
+        for locale in ("zh-CN", "en-US"):
+            async with session.get(f"{base}/api/i18n/{locale}") as resp:
+                assert resp.status == 200, resp.status
+                assert resp.headers.get("Cache-Control") == "no-cache"
+                payload = await resp.json()
+                assert payload["locale"] == locale
+                assert payload["messages"], "字典不能为空"
+            print("OK 语言字典接口:", locale)
+        async with session.get(f"{base}/api/i18n/fr-FR") as resp:
+            assert resp.status == 404, resp.status
+        print("OK 未知语言返回 404")
 
         async with session.get(f"{base}/api/debug") as resp:
             debug = await resp.json()

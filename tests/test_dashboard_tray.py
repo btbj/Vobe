@@ -5,7 +5,7 @@ from __future__ import annotations
 import queue
 import unittest
 
-from src import dashboard
+from src import dashboard, i18n
 
 
 class FakeRoot:
@@ -77,6 +77,13 @@ def make_dashboard(tray=True) -> tuple[dashboard.VobeDashboard, list[str]]:
 
 
 class DashboardTrayTests(unittest.TestCase):
+    def setUp(self):
+        self._old_locale = i18n.get_locale()
+        i18n.set_locale("zh-CN")
+
+    def tearDown(self):
+        i18n._set_effective(self._old_locale)
+
     def test_tray_menu_text_reflects_window_visibility(self):
         d, _logs = make_dashboard()
         self.assertEqual(d._tray_toggle_text(), "隐藏主界面")
@@ -132,7 +139,7 @@ class DashboardTrayTests(unittest.TestCase):
         d.hide_main_window()
         self.assertEqual(d.root.state_value, "iconic")
         self.assertFalse(d._main_window_visible)
-        self.assertTrue(any("最小化" in line for line in logs))
+        self.assertIn("log.tray.minimized_no_tray", logs)
 
     def test_window_close_button_always_quits(self):
         d, _logs = make_dashboard()

@@ -17,10 +17,10 @@ class UnsupportedPlatformBackend(PlatformBackend):
 
     def __init__(self, platform_name: str):
         self.platform_name = platform_name
-        self.display_name = f"未支持平台（{platform_name}）"
+        self.display_name = f"Unsupported platform ({platform_name})"
 
     def _unsupported(self) -> None:
-        raise RuntimeError(f"当前平台 {self.platform_name} 尚未实现键鼠注入")
+        raise RuntimeError(f"Keyboard/mouse injection is not implemented on platform {self.platform_name}")
 
     def move_relative(self, dx: int, dy: int) -> None:
         self._unsupported()

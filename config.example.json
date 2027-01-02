@@ -4,6 +4,7 @@
   "port": 8080,
   "pair_code": "",
   "theme": "auto",
+  "locale": "auto",
   "security": {
     "https_enabled": true,
     "cert_host": "vobe.local",

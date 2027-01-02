@@ -155,45 +155,56 @@ class AudioRoutingStateTests(unittest.TestCase):
         self.assertEqual(backend.calls, 2)
 
     def test_dashboard_routing_text_prefers_real_device_and_current_input(self):
+        from src import i18n
         from src.dashboard import VobeDashboard
 
-        out_text, in_text = VobeDashboard._format_audio_routing(
-            {
-                "output_keyword": "BlackHole 2ch",
-                "output_device": "BlackHole 2ch (Core Audio)",
-                "output_enabled": True,
-                "current_input": "BlackHole 2ch",
-                "input_keyword": "BlackHole 2ch",
-            },
-            {},
-        )
-        self.assertEqual(out_text, "BlackHole 2ch (Core Audio)")
-        self.assertEqual(in_text, "BlackHole 2ch")
+        old_locale = i18n.get_locale()
+        i18n.set_locale("zh-CN")
+        try:
+            route = VobeDashboard._format_audio_routing(
+                {
+                    "output_keyword": "BlackHole 2ch",
+                    "output_device": "BlackHole 2ch (Core Audio)",
+                    "output_enabled": True,
+                    "current_input": "BlackHole 2ch",
+                    "input_keyword": "BlackHole 2ch",
+                },
+                {},
+            )
+            self.assertEqual(route["out_code"], "ready")
+            self.assertEqual(route["out_name"], "BlackHole 2ch (Core Audio)")
+            self.assertEqual(route["in_code"], "current")
+            self.assertEqual(route["in_name"], "BlackHole 2ch")
 
-        out_text, in_text = VobeDashboard._format_audio_routing(
-            {
-                "output_keyword": "CABLE Input",
-                "output_enabled": False,
-                "current_input": "",
-                "input_keyword": "CABLE Output",
-            },
-            {},
-        )
-        self.assertIn("CABLE Input", out_text)
-        self.assertIn("输出关闭", out_text)
-        self.assertEqual(in_text, "CABLE Output（配置）")
+            route = VobeDashboard._format_audio_routing(
+                {
+                    "output_keyword": "CABLE Input",
+                    "output_enabled": False,
+                    "current_input": "",
+                    "input_keyword": "CABLE Output",
+                },
+                {},
+            )
+            self.assertEqual(route["out_code"], "disabled")
+            self.assertEqual(route["out_name"], "CABLE Input")
+            self.assertIn("输出关闭", route["out_display"])
+            self.assertEqual(route["in_code"], "configured")
+            self.assertEqual(route["in_display"], "CABLE Output（配置）")
 
-        out_text, in_text = VobeDashboard._format_audio_routing(
-            {
-                "output_keyword": "CABLE Input",
-                "output_error": "未找到输出设备",
-                "current_input": "内置麦克风",
-                "input_keyword": "CABLE Output",
-            },
-            {},
-        )
-        self.assertIn("不可用", out_text)
-        self.assertEqual(in_text, "内置麦克风")
+            route = VobeDashboard._format_audio_routing(
+                {
+                    "output_keyword": "CABLE Input",
+                    "output_error": "未找到输出设备",
+                    "current_input": "内置麦克风",
+                    "input_keyword": "CABLE Output",
+                },
+                {},
+            )
+            self.assertEqual(route["out_code"], "error")
+            self.assertIn("不可用", route["out_display"])
+            self.assertEqual(route["in_name"], "内置麦克风")
+        finally:
+            i18n.set_locale(old_locale)
 
 
 if __name__ == "__main__":

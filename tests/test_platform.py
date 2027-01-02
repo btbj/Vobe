@@ -168,6 +168,31 @@ class AudioSwitchMockTests(unittest.TestCase):
                 self.assertFalse(ok)
 
 
+class WindowsAudioHelperTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows COM 环境专用")
+    def test_keyword_is_applied_to_cached_helper_after_status_probe(self):
+        """状态查询用空关键字创建缓存实例后，切换仍应使用配置里的设备关键字。"""
+        from src.core.platform.windows import WindowsBackend
+
+        backend = object.__new__(WindowsBackend)
+        helper = mock.Mock()
+        helper._keyword = ""
+        backend._default_audio = helper
+        returned = backend._audio_input("CABLE Output")
+        self.assertIs(returned, helper)
+        helper.set_input_keyword.assert_called_once_with("CABLE Output")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows COM 环境专用")
+    def test_keyword_setter_normalizes_and_ignores_blank(self):
+        from src.core.platform.windows_audio import DefaultAudioInput
+
+        helper = DefaultAudioInput(mock.Mock(), "")
+        helper.set_input_keyword("  CABLE Output  ")
+        self.assertEqual(helper._keyword, "cable output")
+        helper.set_input_keyword("   ")
+        self.assertEqual(helper._keyword, "cable output")
+
+
 class HotkeyTests(unittest.TestCase):
     def test_dashboard_hotkey_validation(self):
         from src.dashboard import VobeDashboard

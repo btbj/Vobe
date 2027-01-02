@@ -9,6 +9,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from .. import i18n
+
 
 # 落盘目录内只清理这些音频文件，避免误删用户放在同一目录下的其他资料。
 RECORDING_SUFFIXES = {".webm", ".opus", ".ogg", ".m4a", ".mp4", ".wav"}
@@ -91,13 +93,13 @@ class AudioRecorder:
         # 即使关闭落盘，也要进入会话态以持续统计上行分片，供看板与自检观测。
         self._session_started = True
         if not self.save_enabled:
-            self.logger.info("音频落盘已关闭（仅统计与实时输出）")
+            i18n.log_event(self.logger, "info", "log.audio.save_off_stats")
             return
         self.save_dir.mkdir(parents=True, exist_ok=True)
         filename = f"vobe-{time.strftime('%Y%m%d-%H%M%S')}.webm"
         self.current_file = filename
         self._file = (self.save_dir / filename).open("ab")
-        self.logger.info("调试落盘开始: %s", filename)
+        i18n.log_event(self.logger, "info", "log.audio.save_started", {"filename": filename})
 
     def set_save_enabled(self, enabled: bool) -> None:
         """热切换落盘开关；关闭时立即收尾当前文件，开启时从下一次会话开始写入。"""
@@ -113,9 +115,9 @@ class AudioRecorder:
                     pass
                 self._file = None
             self.current_file = ""
-            self.logger.info("音频落盘已关闭")
+            i18n.log_event(self.logger, "info", "log.audio.save_off")
         else:
-            self.logger.info("音频落盘已开启（下一次开始收音时写入文件）")
+            i18n.log_event(self.logger, "info", "log.audio.save_armed")
 
     def feed(self, data: bytes) -> None:
         if not self._session_started:
@@ -131,7 +133,10 @@ class AudioRecorder:
             self._file.close()
             self._file = None
         self._session_started = False
-        self.logger.info("音频会话结束，帧=%s 字节=%s", self.frames_received, self.bytes_received)
+        i18n.log_event(
+            self.logger, "info", "log.audio.session_ended",
+            {"frames": self.frames_received, "bytes": self.bytes_received},
+        )
         self.current_file = ""
 
     def close(self) -> None:

@@ -10,7 +10,7 @@ import sys
 
 from aiohttp import web
 
-from . import config
+from . import config, i18n
 from .server import bind_tls, create_app, server_of
 
 
@@ -45,10 +45,11 @@ async def run() -> None:
     config.ensure_dirs()
     cfg = config.load_config()
     logger = setup_logger(cfg.get("log_level", "INFO"))
+    i18n.initialize(cfg.get("locale", "auto"), logger)
     app = create_app(cfg, logger)
     server = server_of(app)
     if server is not None:
-        server.mark_entry("main.run 命令行入口")
+        server.mark_entry("main.run CLI entry")
 
     ssl_ctx = None
     http_url = f"http://{lan_ip()}:{cfg['port']}/"
@@ -57,10 +58,10 @@ async def run() -> None:
         ssl_ctx = bind_tls(server)
         if ssl_ctx is not None:
             cert_pair = server.ensure_cert_pair()
-            logger.info("证书文件: %s", cert_pair[0])
-            logger.info("私钥文件: %s", cert_pair[1])
+            i18n.log_event(logger, "info", "log.cert.file", {"path": cert_pair[0]})
+            i18n.log_event(logger, "info", "log.cert.key_file", {"path": cert_pair[1]})
         else:
-            logger.warning("证书未生成，服务回退为 HTTP")
+            i18n.log_event(logger, "warning", "log.cert.fallback_http")
     scheme = "https" if ssl_ctx is not None else "http"
     service_url = https_url if ssl_ctx is not None else http_url
 
@@ -69,12 +70,18 @@ async def run() -> None:
     site = web.TCPSite(runner, cfg["host"], cfg["port"], ssl_context=ssl_ctx)
     await site.start()
 
-    logger.info("VOBE 服务已启动")
-    logger.info("访问地址: %s", service_url)
-    logger.info("本机回环: %s://127.0.0.1:%d/", scheme, cfg["port"])
-    logger.info("监听地址: %s:%d", cfg["host"], cfg["port"])
-    logger.info("配对码: %s", cfg["pair_code"])
-    logger.info("按 Ctrl+C 退出")
+    i18n.log_event(logger, "info", "log.app.started")
+    i18n.log_event(logger, "info", "log.server.url", {"url": service_url})
+    i18n.log_event(
+        logger, "info", "log.server.local_url",
+        {"url": f"{scheme}://127.0.0.1:{cfg['port']}/"},
+    )
+    i18n.log_event(
+        logger, "info", "log.server.listen",
+        {"address": f"{cfg['host']}:{cfg['port']}"},
+    )
+    i18n.log_event(logger, "info", "log.app.pair_code", {"code": cfg["pair_code"]})
+    i18n.log_event(logger, "info", "log.app.ctrlc")
 
     try:
         await asyncio.Event().wait()

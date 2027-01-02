@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from . import i18n
 from .core.platform.factory import default_audio_keywords
 
 _DEFAULT_INPUT_KEYWORD, _DEFAULT_OUTPUT_KEYWORD = default_audio_keywords()
@@ -59,13 +60,35 @@ def _default_shortcuts() -> list[dict[str, str]]:
     mod = "cmd" if sys.platform == "darwin" else "ctrl"
     win_key = "alt+tab" if sys.platform != "darwin" else "cmd+tab"
     return [
-        {"label": "复制", "code": f"{mod}+c"},
-        {"label": "粘贴", "code": f"{mod}+v"},
-        {"label": "回车", "code": "enter"},
-        {"label": "退格", "code": "backspace"},
-        {"label": "切换窗口", "code": win_key},
-        {"label": "Esc", "code": "escape"},
+        {"id": "copy", "label": "复制", "code": f"{mod}+c"},  # i18n-allow: legacy default shortcut label (UI renders by id)
+        {"id": "paste", "label": "粘贴", "code": f"{mod}+v"},  # i18n-allow: legacy default shortcut label (UI renders by id)
+        {"id": "enter", "label": "回车", "code": "enter"},  # i18n-allow: legacy default shortcut label (UI renders by id)
+        {"id": "backspace", "label": "退格", "code": "backspace"},  # i18n-allow: legacy default shortcut label (UI renders by id)
+        {"id": "switch_window", "label": "切换窗口", "code": win_key},  # i18n-allow: legacy default shortcut label (UI renders by id)
+        {"id": "escape", "label": "Esc", "code": "escape"},
     ]
+
+
+def normalize_shortcuts(items: object) -> list[dict[str, Any]]:
+    """旧配置快捷键没有 id 时，按 code 与内置默认项匹配推断稳定 id。"""
+    if not isinstance(items, list):
+        return json.loads(json.dumps(_default_shortcuts(), ensure_ascii=False))
+    by_code = {
+        str(item.get("code") or "").strip().lower(): str(item.get("id") or "")
+        for item in _default_shortcuts()
+    }
+    result: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        copy_item = dict(item)
+        if not copy_item.get("id"):
+            code = str(copy_item.get("code") or "").strip().lower()
+            inferred = by_code.get(code, "")
+            if inferred:
+                copy_item["id"] = inferred
+        result.append(copy_item)
+    return result
 
 BASE_DIR = resolve_base_dir(
     bool(getattr(sys, "frozen", False)),
@@ -93,6 +116,7 @@ DEFAULT_CONFIG = {
     "port": 8080,
     "pair_code": "",
     "theme": "auto",
+    "locale": "auto",
     "security": {
         "https_enabled": True,
         "cert_host": "vobe.local",
@@ -168,6 +192,22 @@ def load_config() -> dict:
     if merged.get("theme") != theme:
         merged["theme"] = theme
         changed = True
+    # 语言配置：auto / zh-CN / en-US；缺失保持默认 auto，非法值静默修正为 auto 并记日志。
+    raw_locale = user_cfg.get("locale") if isinstance(user_cfg, dict) else None
+    locale = i18n.normalize_locale_setting(raw_locale)
+    if locale is None:
+        i18n.log_event(
+            logging.getLogger("vobe"), "warning", "log.config.invalid_locale",
+            {"value": repr(raw_locale)},
+        )
+        locale = i18n.AUTO_SETTING
+    elif raw_locale is None and isinstance(user_cfg, dict) and "locale" not in user_cfg:
+        i18n.log_event(logging.getLogger("vobe"), "info", "log.config.locale_default")
+    if merged.get("locale") != locale:
+        merged["locale"] = locale
+        changed = True
+    web_cfg = merged.setdefault("web", {})
+    web_cfg["shortcuts"] = normalize_shortcuts(web_cfg.get("shortcuts"))
     # 旧版本地配置可能只保留 security.allowed_origins，导致 HTTPS 开关被清空。
     security = merged.setdefault("security", {})
     if "https_enabled" not in security:
@@ -224,9 +264,9 @@ def ensure_dirs() -> None:
     RECORDING_DIR.mkdir(parents=True, exist_ok=True)
     CERT_DIR.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("vobe")
-    logger.info("运行目录: %s", BASE_DIR)
-    logger.info("证书目录: %s", CERT_DIR)
-    logger.info("证书目录可写: %s", CERT_DIR.exists())
+    i18n.log_event(logger, "info", "log.config.base_dir", {"path": BASE_DIR})
+    i18n.log_event(logger, "info", "log.config.cert_dir", {"path": CERT_DIR})
+    i18n.log_event(logger, "info", "log.cert.dir_writable", {"path": CERT_DIR.exists()})
     return CERT_DIR
 
 

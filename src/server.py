@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import web, WSMsgType
 
-from . import auth, config
+from . import auth, config, i18n
 from .core.audio_bridge import AudioRecorder, clear_recordings as clear_recording_files
 from .core.discovery import DiscoveryBroadcaster
 from .core.driver_check import inspect_driver, uninstall_driver
@@ -78,12 +78,28 @@ class VobeServer:
         self.cfg = cfg
         self.logger = logger
         self.backend = create_backend()
+        self._permission_code = ""
+        self._permission_params: dict[str, Any] = {}
         try:
-            self._permission_ok, self._permission_message = self.backend.permission_status()
+            self._permission_ok, permission_message = self.backend.permission_status()
+            self._set_permission_message(self._permission_ok, permission_message)
         except Exception as exc:
-            self._permission_ok, self._permission_message = False, f"平台权限检测失败: {exc}"
+            self._permission_ok = False
+            self._permission_code = (
+                f"msg.perm.{self.backend.platform_name}.error"
+                if i18n.has_key(f"msg.perm.{self.backend.platform_name}.error")
+                else "msg.perm.generic.error"
+            )
+            self._permission_params = {"detail": str(exc)}
+            self._permission_message = self._t(self._permission_code, self._permission_params)
         if not self._permission_ok:
-            logger.warning("平台注入权限未就绪（%s）: %s", self.backend.platform_name, self._permission_message)
+            i18n.log_event(
+                self.logger, "warning", "log.ws.permission_failed",
+                {
+                    "platform": self.backend.platform_name,
+                    "message": i18n.LocalizedText(self._permission_code, self._permission_params),
+                },
+            )
         self.audio = AudioRecorder(
             save_enabled=bool(cfg["audio"].get("save_enabled", False)),
             save_dir=config.BASE_DIR / cfg["audio"].get("save_path", "recordings"),
@@ -108,12 +124,18 @@ class VobeServer:
         self._auth_block_until: dict[str, float] = {}
         self._default_input_enabled = bool(cfg.get("audio", {}).get("auto_switch_input", False))
         self._default_input_switched = False
-        self._default_input_message = "未启用自动切换"
+        self._default_input_message = self._t("msg.di.off")
+        self._default_input_message_code = "msg.di.off"
+        self._default_input_params: dict[str, Any] = {}
+        self._default_input_code = "off"
+        self._default_input_cli_missing = False
         self._routing_cache: dict[str, Any] | None = None
         self._routing_at = 0.0
         self._audio_peak = 0.0
         self._audio_peak_at = 0.0
         self._last_instruction = "—"
+        self._last_instruction_code = ""
+        self._last_instruction_params: dict[str, Any] = {}
         self._last_instruction_time = ""
         self._connect_started_at: float | None = None
         self._https_enabled = bool(cfg.get("security", {}).get("https_enabled", True))
@@ -142,7 +164,7 @@ class VobeServer:
     def mark_tls_bound(self) -> None:
         """由站点启动链路在 TLS context 真正绑定后调用。"""
         self._tls_bound = True
-        self._cert_debug.append("TLS context 已绑定到站点")
+        self._cert_debug.append("TLS context bound to site")
 
     def log_startup(self, message: str) -> None:
         self._startup_log.append(message)
@@ -164,6 +186,85 @@ class VobeServer:
     def _base_url(self) -> str:
         scheme = "https" if self._cert_pair is not None else "http"
         return f"{scheme}://{self._lan_ip()}:{self.cfg['port']}/"
+
+    # ---- 多语言消息辅助 ----
+    def _t(self, code: str, params: dict[str, Any] | None = None) -> str:
+        return i18n.render(code, params, self._effective_locale())
+
+    def _msg_payload(self, code: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return i18n.message_fields(code, params, self._effective_locale())
+
+    def _error_payload(self, code: str, message_code: str,
+                       params: dict[str, Any] | None = None,
+                       **extra: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {"type": "error"}
+        if code:
+            payload["code"] = code
+        payload.update(self._msg_payload(message_code, params))
+        payload.update(extra)
+        return payload
+
+    def _localize_message(self, message: Any) -> str:
+        if isinstance(message, i18n.LocalizedText):
+            return message.localized(self._effective_locale())
+        if hasattr(message, "code") and hasattr(message, "params"):
+            return i18n.render(getattr(message, "code"), getattr(message, "params"), self._effective_locale())
+        return str(message)
+
+    def _set_permission_message(self, ok: bool, message: Any) -> None:
+        self._permission_ok = bool(ok)
+        code = str(getattr(message, "code", "") or "")
+        params = dict(getattr(message, "params", {}) or {})
+        if not code:
+            code = "msg.perm.generic.ready" if ok else "msg.perm.generic.error"
+            params = {} if ok else {"detail": str(message)}
+        self._permission_code = code
+        self._permission_params = params
+        self._permission_message = self._localize_message(message if code == getattr(message, "code", "") else i18n.LocalizedText(code, params))
+
+    def _set_default_input_result(self, ok: bool, message: Any) -> None:
+        code = str(getattr(message, "code", "") or "")
+        params = dict(getattr(message, "params", {}) or {})
+        semantic_map = {
+            "msg.di.off": "off",
+            "msg.di.cli_missing": "cli_missing",
+            "msg.di.no_keyword": "no_keyword",
+            "msg.di.no_virtual_keyword": "no_keyword",
+            "msg.di.not_found": "not_found",
+            "msg.di.no_devices": "not_found",
+            "msg.di.no_sources": "not_found",
+            "msg.di.already": "already",
+            "msg.di.switched": "switched",
+            "msg.di.switch_failed": "switch_failed",
+            "msg.di.list_failed": "switch_failed",
+            "msg.di.verify_failed": "switch_failed",
+            "msg.di.restored": "restored",
+            "msg.di.restore_failed": "restore_failed",
+            "msg.di.no_saved": "no_saved",
+            "msg.di.untouched": "untouched",
+            "msg.di.not_implemented": "not_implemented",
+        }
+        semantic = semantic_map.get(code, "switched" if ok else "failed")
+        self._default_input_message_code = code
+        self._default_input_params = params
+        self._default_input_code = semantic
+        self._default_input_cli_missing = code == "msg.di.cli_missing"
+        self._default_input_message = self._localize_message(message)
+
+    def _instruction_payload(self) -> dict[str, Any]:
+        code = str(getattr(self, "_last_instruction_code", "") or "")
+        params = dict(getattr(self, "_last_instruction_params", {}) or {})
+        if code:
+            return {
+                "last_instruction": i18n.render(code, params, self._effective_locale()),
+                "last_instruction_code": code,
+                "last_instruction_params": i18n.localize_value(params, self._effective_locale()),
+            }
+        return {
+            "last_instruction": getattr(self, "_last_instruction", "—"),
+            "last_instruction_code": "",
+            "last_instruction_params": {},
+        }
 
     def ensure_cert_pair(self) -> tuple[Path, Path] | None:
         """对外暴露的证书初始化入口，封装 _ensure_cert。"""
@@ -199,15 +300,18 @@ class VobeServer:
                 return False
 
         if crt.exists() and key.exists() and cert_matches():
-            self.logger.info("复用现有证书: %s", crt)
-            self._cert_debug.append("复用现有证书")
+            i18n.log_event(self.logger, "info", "log.cert.reused", {"path": crt})
+            self._cert_debug.append("reused existing certificate")
             return crt, key
         self._cert_debug.append(f"crt_exists={crt.exists()} key_exists={key.exists()} dir={crt.parent}")
-        self.logger.info("证书文件不存在或不匹配: crt=%s key=%s", crt.exists(), key.exists())
+        i18n.log_event(
+            self.logger, "info", "log.cert.mismatch",
+            {"crt": crt.exists(), "key": key.exists()},
+        )
 
         try:
             self._cert_error = ""
-            self.logger.info("生成本地自签名 HTTPS 证书: %s", cert_host)
+            i18n.log_event(self.logger, "info", "log.cert.generating", {"host": cert_host})
             import cryptography
             from cryptography import x509
             from cryptography.hazmat.primitives import hashes, serialization
@@ -234,7 +338,7 @@ class VobeServer:
                 ]), critical=False)
                 .sign(private_key, hashes.SHA256())
             )
-            self._cert_debug.append(f"证书生成成功: {crt}")
+            self._cert_debug.append(f"certificate generated: {crt}")
             key.write_bytes(private_key.private_bytes(
                 encoding=serialization.Encoding.PEM,
                 format=serialization.PrivateFormat.PKCS8,
@@ -246,15 +350,21 @@ class VobeServer:
         except Exception as exc:
             self._cert_error = f"{type(exc).__name__}: {exc}"
             self._cert_debug.append(self._cert_error)
-            self.logger.exception("自签名证书生成失败，回退 HTTP: %s", exc)
+            i18n.log_event(
+                self.logger, "error", "log.cert.failed",
+                {"detail": str(exc)}, exc_info=True,
+            )
             self._https_enabled = False
             if crt.parent.exists():
                 try:
-                    self.logger.warning("证书目录可写: %s", crt.parent)
+                    i18n.log_event(
+                        self.logger, "warning", "log.cert.dir_writable",
+                        {"path": crt.parent},
+                    )
                 except Exception:
                     pass
             else:
-                self._cert_error = f"证书目录不存在: {crt.parent}"
+                self._cert_error = f"Certificate directory does not exist: {crt.parent}"
             return None
 
     async def _send(self, ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
@@ -267,7 +377,7 @@ class VobeServer:
         try:
             msg = json.loads(text)
         except json.JSONDecodeError:
-            await self._send(ws, {"type": "error", "message": "无效的 JSON"})
+            await self._send(ws, {"type": "error", **self._msg_payload("err.bad_json")})
             return
 
         mtype = msg.get("type")
@@ -280,9 +390,13 @@ class VobeServer:
             if not ok:
                 failures, ip_blocked = self._record_auth_failure(client_key, peer)
                 await self._send(ws, {"type": "auth_result", "ok": False, "token": ""})
-                self.logger.warning(
-                    "配对失败: peer=%s 连续失败=%d%s",
-                    peer or "?", failures, "（来源已临时限流）" if ip_blocked else "",
+                i18n.log_event(
+                    self.logger, "warning", "log.auth.failed",
+                    {
+                        "peer": peer or "?",
+                        "failures": failures,
+                        "blocked": i18n.LocalizedText("log.auth.blocked_suffix") if ip_blocked else "",
+                    },
                 )
                 if ip_blocked or failures >= WS_AUTH_MAX_FAILURES_PER_CONN:
                     try:
@@ -303,10 +417,16 @@ class VobeServer:
                     try:
                         new_code = self._rotate_pair_code_after_pairing()
                     except Exception as exc:
-                        self.logger.warning("配对后自动更换配对码失败: %s", exc)
+                        i18n.log_event(
+                            self.logger, "warning", "log.auth.rotate_failed",
+                            {"detail": str(exc)},
+                        )
                         new_code = str(self.cfg.get("pair_code", ""))
                 replaced = await self._evict_other_sessions(client_key, reason="replaced")
-                self.logger.info("配对成功，配对码已更换为 %s（旧码立即失效）", new_code)
+                i18n.log_event(
+                    self.logger, "info", "log.auth.success",
+                    {"code": new_code},
+                )
             else:
                 replaced = False
             self._maybe_switch_default_input()
@@ -326,20 +446,16 @@ class VobeServer:
         if mtype == "audio_start":
             # 仅允许单台设备持有录音；另一连接占用中时拒绝，绝不停止当前录音。
             if self._audio_owner not in (None, client_key):
-                await self._send(ws, {
-                    "type": "error",
-                    "code": "audio_busy",
-                    "message": "另一设备正在进行语音输入",
-                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
-                })
+                await self._send(ws, self._error_payload(
+                    "audio_busy", "err.voice_busy", reason="voice",
+                    audio_state=self._audio_uplink_state(viewer_key=client_key),
+                ))
                 return
             if self._ime_owner not in (None, client_key):
-                await self._send(ws, {
-                    "type": "error",
-                    "code": "audio_busy",
-                    "message": "另一设备正在使用语音热键",
-                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
-                })
+                await self._send(ws, self._error_payload(
+                    "audio_busy", "err.hotkey_busy", reason="hotkey",
+                    audio_state=self._audio_uplink_state(viewer_key=client_key),
+                ))
                 return
             # 同一连接重复 audio_start：先结束上一轮再分配新的录音编号
             if self._audio_owner == client_key:
@@ -354,11 +470,14 @@ class VobeServer:
                 # 音频设备导入、枚举与打开可能阻塞，放到线程池避免卡住事件循环
                 await asyncio.to_thread(self.rt_output.start)
             except Exception:
-                self.logger.exception("启动实时音频输出失败")
+                i18n.log_event(
+                    self.logger, "error", "log.rt.start_failed", exc_info=True
+                )
             self._invalidate_audio_routing()
-            self.logger.info(
-                "音频开始: recording_id=%s owner=%s",
-                self._audio_recording_id, self._audio_owner_peer or client_key,
+            i18n.log_event(
+                self.logger, "info", "log.audio.started",
+                {"recording_id": self._audio_recording_id,
+                 "owner": self._audio_owner_peer or client_key},
             )
             await self._send(ws, {
                 "type": "audio_started",
@@ -377,12 +496,10 @@ class VobeServer:
                 })
                 return
             if self._audio_owner != client_key:
-                await self._send(ws, {
-                    "type": "error",
-                    "code": "audio_not_owner",
-                    "message": "非当前录音持有者，已忽略结束请求",
-                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
-                })
+                await self._send(ws, self._error_payload(
+                    "audio_not_owner", "err.not_owner",
+                    audio_state=self._audio_uplink_state(viewer_key=client_key),
+                ))
                 return
             requested_id = msg.get("recording_id")
             if requested_id not in (None, "", 0, "0"):
@@ -391,12 +508,10 @@ class VobeServer:
                 except (TypeError, ValueError):
                     requested_id_int = -1
                 if requested_id_int != self._audio_recording_id:
-                    await self._send(ws, {
-                        "type": "error",
-                        "code": "audio_stale",
-                        "message": "录音编号不匹配，已忽略过期结束请求",
-                        "audio_state": self._audio_uplink_state(viewer_key=client_key),
-                    })
+                    await self._send(ws, self._error_payload(
+                        "audio_stale", "err.stale_session",
+                        audio_state=self._audio_uplink_state(viewer_key=client_key),
+                    ))
                     return
             ended_id = self._audio_recording_id
             # 客户端在最后一个音频分片发送完成后才发 audio_end；先停录音器，
@@ -404,7 +519,9 @@ class VobeServer:
             try:
                 self.audio.stop()
             except Exception:
-                self.logger.exception("停止录音器失败")
+                i18n.log_event(
+                    self.logger, "error", "log.audio.stop_failed", exc_info=True
+                )
             finish_result = await self._await_audio_output_finish()
             self._invalidate_audio_routing()
             cleared = False
@@ -414,9 +531,12 @@ class VobeServer:
                 self._audio_started_at = None
                 self._release_ime_for(client_key)
                 cleared = True
-            self.logger.info(
-                "音频结束: recording_id=%s 输出收尾=%s",
-                ended_id, self._finish_result_label(finish_result),
+            i18n.log_event(
+                self.logger, "info", "log.audio.ended",
+                {
+                    "recording_id": ended_id,
+                    "result": i18n.LocalizedText(self._finish_result_code(finish_result)),
+                },
             )
             if not getattr(ws, "closed", False):
                 try:
@@ -429,17 +549,17 @@ class VobeServer:
                         "audio_state": self._audio_uplink_state(viewer_key=client_key),
                     })
                 except Exception:
-                    self.logger.debug("发送 audio_ended 失败（连接可能已关闭）")
+                    i18n.log_event(
+                        self.logger, "debug", "log.audio.send_ended_failed"
+                    )
             if cleared:
                 await self._broadcast_audio_state("ended")
         elif mtype == "ime_voice_start":
             if self._audio_owner not in (None, client_key) or self._ime_owner not in (None, client_key):
-                await self._send(ws, {
-                    "type": "error",
-                    "code": "voice_busy",
-                    "message": "另一设备正在语音输入",
-                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
-                })
+                await self._send(ws, self._error_payload(
+                    "voice_busy", "err.voice_busy",
+                    audio_state=self._audio_uplink_state(viewer_key=client_key),
+                ))
                 return
             self._ime_owner = client_key
             self._ime_trigger_start(str(msg.get("label") or "").strip())
@@ -451,18 +571,17 @@ class VobeServer:
                 self._ime_owner is None
                 and self._audio_owner not in (None, client_key)
             ):
-                await self._send(ws, {
-                    "type": "error",
-                    "code": "voice_not_owner",
-                    "message": "非当前语音持有者，已忽略热键释放",
-                    "audio_state": self._audio_uplink_state(viewer_key=client_key),
-                })
+                await self._send(ws, self._error_payload(
+                    "voice_not_owner", "err.not_ime_owner",
+                    audio_state=self._audio_uplink_state(viewer_key=client_key),
+                ))
                 return
             self._release_ime_for(client_key)
         elif mtype == "key":
             self.backend.press_combo(msg.get("code", ""))
-            self._record_instruction(msg.get("label") or msg.get("code", ""))
-            self.logger.info("按键 %s", msg.get("code"))
+            label = msg.get("label") or msg.get("code", "")
+            self._record_instruction_code("instr.key", {"label": label})
+            i18n.log_event(self.logger, "info", "log.action.key", {"code": msg.get("code")})
         elif mtype == "mouse_move":
             sens = float(self.cfg.get("mouse", {}).get("sensitivity", 1.0))
             dx = round(msg.get("dx", 0) * sens)
@@ -472,12 +591,16 @@ class VobeServer:
         elif mtype == "click":
             button = msg.get("button", "left")
             self.backend.click(button, bool(msg.get("double", False)))
-            self._record_instruction("左键单击" if button == "left" else "右键单击")
-            self.logger.info("鼠标点击 %s", button)
+            code = "instr.mouse.left" if button == "left" else "instr.mouse.right"
+            self._record_instruction_code(code)
+            i18n.log_event(self.logger, "info", "log.action.mouse_click", {"button": button})
         elif mtype == "wheel":
             self.backend.wheel(msg.get("delta", 120))
-            self._record_instruction("滚轮滚动")
-            self.logger.info("滚轮 %s", msg.get("delta", 120))
+            self._record_instruction_code("instr.wheel")
+            i18n.log_event(
+                self.logger, "info", "log.action.mouse_wheel",
+                {"delta": msg.get("delta", 120)},
+            )
         elif mtype == "debug":
             if self._audio_owner == client_key:
                 self._record_debug(msg)
@@ -486,15 +609,28 @@ class VobeServer:
         elif mtype == "config_set":
             await self._handle_config_set(ws, msg)
         else:
-            await self._send(ws, {"type": "error", "message": f"未知指令: {mtype}"})
+            await self._send(ws, {"type": "error", **self._msg_payload(
+                "err.bad_message", {"type": str(mtype)}
+            )})
+
+    def _effective_locale(self) -> str:
+        """按配置值解析当前生效语言（auto 跟随系统；仅系统中文优先 zh-CN，其余回退 en-US）。"""
+        return i18n.resolve_locale(self.cfg.get("locale", i18n.AUTO_SETTING))
+
+    def _locale_setting(self) -> str:
+        """规范化后的语言配置值：auto / zh-CN / en-US。"""
+        normalized = i18n.normalize_locale_setting(self.cfg.get("locale", i18n.AUTO_SETTING))
+        return normalized or i18n.AUTO_SETTING
 
     def _config_payload(self) -> dict[str, Any]:
         return {
             "type": "config",
             "mouse": self.cfg["mouse"],
-            "shortcuts": self.cfg["web"].get("shortcuts", []),
+            "shortcuts": config.normalize_shortcuts(self.cfg["web"].get("shortcuts", [])),
             "ime": self.cfg["ime"],
             "default_input": self._default_input_state(),
+            "locale": self._effective_locale(),
+            "locale_setting": self._locale_setting(),
         }
 
     async def _handle_config_set(self, ws: web.WebSocketResponse, msg: dict[str, Any]) -> None:
@@ -535,12 +671,29 @@ class VobeServer:
                 self.cfg.setdefault("audio", {})["auto_switch_input"] = target
                 self.set_default_input_enabled(target)
                 changed.append(f"auto_switch_input={target}")
+        if "locale" in msg:
+            normalized = i18n.normalize_locale_setting(msg.get("locale"))
+            if normalized is None:
+                i18n.log_event(
+                    self.logger, "warning", "log.config.invalid_locale",
+                    {"value": repr(msg.get("locale"))},
+                )
+            elif normalized != self._locale_setting():
+                self.cfg["locale"] = normalized
+                i18n.set_locale(i18n.resolve_locale(normalized))
+                changed.append(f"locale={normalized}")
         if changed:
             try:
                 config.save_config(self.cfg)
             except Exception as exc:
-                self.logger.warning("保存 config.json 失败: %s", exc)
-            self.logger.info("配置已更新: %s", ", ".join(changed))
+                i18n.log_event(
+                    self.logger, "warning", "log.config.save_failed",
+                    {"detail": str(exc)},
+                )
+            i18n.log_event(
+                self.logger, "info", "log.config.saved",
+                {"changes": ", ".join(changed)},
+            )
         await self._send(ws, {**self._config_payload(), "saved": bool(changed)})
 
     def _record_debug(self, msg: dict[str, Any]) -> None:
@@ -549,7 +702,10 @@ class VobeServer:
             self._audio_peak_at = time.time()
         except (TypeError, ValueError):
             pass
-        self.logger.debug("前端诊断: bytes=%s peak=%s", msg.get("bytes"), msg.get("peak"))
+        i18n.log_event(
+            self.logger, "debug", "log.debug.frontend",
+            {"bytes": msg.get("bytes"), "peak": msg.get("peak")},
+        )
 
     # ---- 配对码轮换与语音会话归属 ----
     def _rotate_pair_code_after_pairing(self) -> str:
@@ -689,7 +845,9 @@ class VobeServer:
                 self._handle_rt_output_fatal(session_id, code, message), loop
             )
         except Exception:
-            self.logger.exception("调度实时输出异常处理失败")
+            i18n.log_event(
+                self.logger, "error", "log.rt.dispatch_failed", exc_info=True
+            )
 
     async def _handle_rt_output_fatal(self, session_id: int, code: str, message: str) -> None:
         """实时输出发生不可恢复错误：结束当前语音会话、释放热键并通知手机端。"""
@@ -701,18 +859,43 @@ class VobeServer:
         owner_key = self._audio_owner
         owner_ws = self._ws_conns.get(owner_key)
         ended_id = self._audio_recording_id
-        self.logger.warning(
-            "实时输出异常，结束语音会话: recording_id=%s code=%s message=%s",
-            ended_id, code, message,
+        details = {}
+        if hasattr(self.rt_output, "error_details"):
+            try:
+                details = self.rt_output.error_details() or {}
+            except Exception:
+                details = {}
+        message_code = ""
+        params: dict[str, Any] = {}
+        if isinstance(details, dict) and details.get("code") == code:
+            message_code = str(details.get("message_code") or "")
+            params = dict(details.get("params") or {})
+        if not message_code:
+            candidate = f"rt.error.{code}"
+            message_code = candidate if i18n.has_key(candidate) else "rt.error.generic"
+            if code == "rt_overflow":
+                params = {"reason": i18n.LocalizedText("rt.reason.unknown")}
+        error_fields = self._msg_payload(message_code, params)
+        i18n.log_event(
+            self.logger, "warning", "log.rt.session_failed",
+            {
+                "recording_id": ended_id,
+                "code": code,
+                "message": error_fields["message"],
+            },
         )
         try:
             self.audio.stop()
         except Exception:
-            self.logger.exception("停止录音器失败")
+            i18n.log_event(
+                self.logger, "error", "log.audio.stop_failed", exc_info=True
+            )
         try:
             await asyncio.to_thread(self.rt_output.stop)
         except Exception:
-            self.logger.exception("停止实时音频输出失败")
+            i18n.log_event(
+                self.logger, "error", "log.rt.stop_failed", exc_info=True
+            )
         self._invalidate_audio_routing()
         if self._audio_owner == owner_key:
             self._audio_owner = None
@@ -724,11 +907,13 @@ class VobeServer:
                 await self._send(owner_ws, {
                     "type": "rt_output_error",
                     "code": code,
-                    "message": message,
+                    **error_fields,
                     "recording_id": ended_id,
                 })
             except Exception:
-                self.logger.debug("发送实时输出异常通知失败（连接可能已关闭）")
+                i18n.log_event(
+                    self.logger, "debug", "log.rt.send_error_failed"
+                )
             try:
                 await self._send(owner_ws, {
                     "type": "audio_ended",
@@ -739,7 +924,9 @@ class VobeServer:
                     "audio_state": self._audio_uplink_state(viewer_key=owner_key),
                 })
             except Exception:
-                self.logger.debug("发送 audio_ended 失败（连接可能已关闭）")
+                i18n.log_event(
+                    self.logger, "debug", "log.audio.send_ended_failed"
+                )
         await self._broadcast_audio_state("rt_error")
 
     def _audio_uplink_state(self, viewer_key: int | None = None) -> dict[str, Any]:
@@ -778,14 +965,18 @@ class VobeServer:
         try:
             self.audio.stop()
         except Exception:
-            self.logger.exception("停止录音器失败")
+            i18n.log_event(
+                self.logger, "error", "log.audio.stop_failed", exc_info=True
+            )
         await self._stop_rt_output_only()
 
     async def _stop_rt_output_only(self) -> None:
         try:
             await asyncio.to_thread(self.rt_output.stop)
         except Exception:
-            self.logger.exception("停止实时音频输出失败")
+            i18n.log_event(
+                self.logger, "error", "log.rt.stop_failed", exc_info=True
+            )
         self._invalidate_audio_routing()
 
     @staticmethod
@@ -799,13 +990,18 @@ class VobeServer:
         return "finished" if result else "error"
 
     @staticmethod
-    def _finish_result_label(result: str) -> str:
+    def _finish_result_code(result: str) -> str:
         return {
-            "finished": "完成",
-            "timeout": "超时强制停止",
-            "error": "实时输出异常",
-            "idle": "无实时输出会话",
-        }.get(result, result)
+            "finished": "msg.rt.finished",
+            "timeout": "msg.rt.timeout",
+            "error": "msg.rt.error",
+            "idle": "msg.rt.no_session",
+        }.get(result, "msg.rt.finished" if result else "msg.rt.error")
+
+    @staticmethod
+    def _finish_result_label(result: str) -> str:
+        code = VobeServer._finish_result_code(result)
+        return i18n.t(code) if i18n.has_key(code) else str(result)
 
     async def _await_audio_output_finish(self) -> str:
         """在线程池中等待实时输出收尾；收尾超时由 rt_output 按积压动态计算。"""
@@ -818,13 +1014,20 @@ class VobeServer:
             )
             return self._normalize_finish_result(result)
         except asyncio.TimeoutError:
-            self.logger.warning("等待实时音频输出收尾超时，强制停止")
+            i18n.log_event(
+                self.logger, "warning", "log.audio.finish_wait_timeout"
+            )
         except Exception as exc:
-            self.logger.warning("等待实时音频输出收尾异常，强制停止: %s", exc)
+            i18n.log_event(
+                self.logger, "warning", "log.audio.finish_wait_error",
+                {"detail": str(exc)},
+            )
         try:
             await asyncio.wait_for(self._stop_rt_output_only(), timeout=3.0)
         except Exception:
-            self.logger.exception("强制停止实时音频输出失败")
+            i18n.log_event(
+                self.logger, "error", "log.audio.force_stop_failed", exc_info=True
+            )
         return "timeout"
 
     def _release_ime_for(self, client_key: int) -> bool:
@@ -850,19 +1053,25 @@ class VobeServer:
             try:
                 self.audio.stop()
             except Exception:
-                self.logger.exception("停止录音器失败")
+                i18n.log_event(
+                    self.logger, "error", "log.audio.stop_failed", exc_info=True
+                )
             if drain:
                 finish_result = await self._await_audio_output_finish()
                 self._invalidate_audio_routing()
-                self.logger.info(
-                    "音频持有连接断开(%s)，等待输出收尾(%s): recording_id=%s",
-                    reason, self._finish_result_label(finish_result), ended_id,
+                i18n.log_event(
+                    self.logger, "info", "log.audio.owner_disconnected_drain",
+                    {
+                        "reason": reason,
+                        "result": i18n.LocalizedText(self._finish_result_code(finish_result)),
+                        "recording_id": ended_id,
+                    },
                 )
             else:
                 await self._stop_rt_output_only()
-                self.logger.info(
-                    "音频持有连接断开(%s)，已强制停止输出: recording_id=%s",
-                    reason, ended_id,
+                i18n.log_event(
+                    self.logger, "info", "log.audio.owner_disconnected_stop",
+                    {"reason": reason, "recording_id": ended_id},
                 )
             if self._audio_owner == client_key:
                 self._audio_owner = None
@@ -901,7 +1110,9 @@ class VobeServer:
                     await asyncio.wait_for(target.close(code=4001, message=b"replaced"), timeout=0.5)
                 except Exception:
                     pass
-            self.logger.info("新配对会话接管，旧连接已关闭: id=%s", key)
+            i18n.log_event(
+                self.logger, "info", "log.session.replaced", {"client_id": key}
+            )
         return changed
 
     # ---- 默认麦克风自动切换（二期，可配置） ----
@@ -937,20 +1148,50 @@ class VobeServer:
             "output_running": bool(rt.get("running")),
             "output_enabled": bool(rt.get("enabled", True)),
             "output_error": str(rt.get("error") or ""),
+            "output_error_code": str(rt.get("error_code") or ""),
+            "output_disabled": not bool(rt.get("enabled", True)),
             "input_keyword": in_kw,
             "current_input": current_input,
             "input_switched": bool(getattr(self, "_default_input_switched", False)),
             "auto_switch_input": bool(getattr(self, "_default_input_enabled", False)),
         }
+        # 结构化路由状态：供上层按字段判断，不再依赖中文括号标记。
+        if state["output_error"]:
+            state["output_code"] = "error"
+        elif state["output_disabled"]:
+            state["output_code"] = "disabled"
+        elif state["output_device"]:
+            state["output_code"] = "ready"
+        elif out_kw:
+            state["output_code"] = "configured"
+        else:
+            state["output_code"] = "missing"
+        if current_input:
+            state["input_code"] = "current"
+        elif in_kw:
+            state["input_code"] = "configured"
+        else:
+            state["input_code"] = "missing"
+        state["input_missing"] = bool(not current_input and in_kw)
         self._routing_cache = state
         self._routing_at = now
         return state
 
     def _default_input_state(self) -> dict[str, Any]:
+        code = str(getattr(self, "_default_input_message_code", "") or "")
+        params = dict(getattr(self, "_default_input_params", {}) or {})
+        message = (
+            i18n.render(code, params, self._effective_locale())
+            if code else getattr(self, "_default_input_message", "")
+        )
         return {
             "enabled": self._default_input_enabled,
             "switched": self._default_input_switched,
-            "message": self._default_input_message,
+            "message": message,
+            "message_code": code,
+            "params": i18n.localize_value(params, self._effective_locale()),
+            "code": str(getattr(self, "_default_input_code", "") or ""),
+            "cli_missing": bool(getattr(self, "_default_input_cli_missing", False)),
             "keyword": self.cfg.get("audio", {}).get("input_device_keyword", ""),
         }
 
@@ -960,50 +1201,84 @@ class VobeServer:
         if enabled:
             self._maybe_switch_default_input()
         else:
+            was_switched = self._default_input_switched
             self._restore_default_input()
+            if not was_switched:
+                self._default_input_message_code = "msg.di.off"
+                self._default_input_params = {}
+                self._default_input_code = "off"
+                self._default_input_cli_missing = False
+                self._default_input_message = self._t("msg.di.off")
         self._invalidate_audio_routing()
 
     def _maybe_switch_default_input(self) -> None:
         if not self._default_input_enabled:
-            self._default_input_message = "未启用自动切换"
+            self._default_input_message_code = "msg.di.off"
+            self._default_input_params = {}
+            self._default_input_code = "off"
+            self._default_input_cli_missing = False
+            self._default_input_message = self._t("msg.di.off")
             return
         keyword = str(self.cfg.get("audio", {}).get("input_device_keyword", "") or "")
         ok, message = self.backend.switch_default_input(keyword)
-        self._default_input_switched = ok
-        self._default_input_message = message
-        if ok:
-            self.logger.info("默认麦克风切换: %s", message)
-        else:
-            self.logger.warning("默认麦克风切换未生效: %s", message)
+        self._set_default_input_result(ok, message)
+        self._default_input_switched = bool(ok)
+        log_message = message if isinstance(message, i18n.LocalizedText) else self._default_input_message
+        i18n.log_event(
+            self.logger, "info" if ok else "warning",
+            "log.mic.switch_result" if ok else "log.mic.switch_not_applied",
+            {"message": log_message},
+        )
         self._invalidate_audio_routing()
 
     def _restore_default_input(self) -> None:
         if not self._default_input_switched:
             return
         ok, message = self.backend.restore_default_input()
+        self._set_default_input_result(ok, message)
         self._default_input_switched = False
-        self._default_input_message = message
-        self.logger.info("默认麦克风恢复: %s", message)
+        log_message = message if isinstance(message, i18n.LocalizedText) else self._default_input_message
+        i18n.log_event(
+            self.logger, "info", "log.mic.restore_result",
+            {"message": log_message},
+        )
         self._invalidate_audio_routing()
 
     # ---- 本地驱动（声卡桥接）检测与卸载 ----
+    def _localize_driver_desc(self, desc: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(desc, dict):
+            return desc
+        out = dict(desc)
+        code = str(out.get("message_code") or "")
+        params = out.get("params") or {}
+        if code:
+            out["message"] = i18n.render(code, params, self._effective_locale())
+            out["params"] = i18n.localize_value(params, self._effective_locale())
+        return out
+
     def driver_status(self) -> dict[str, Any]:
         """返回当前平台声卡驱动状态，结果带 5 秒缓存避免高频枚举。"""
         now = time.time()
-        if self._driver_status is not None and now - self._driver_at < 5:
-            return self._driver_status
-        self._driver_status = inspect_driver(self.cfg)
-        self._driver_at = now
-        return self._driver_status
+        if self._driver_status is None or now - self._driver_at >= 5:
+            self._driver_status = inspect_driver(self.cfg)
+            self._driver_at = now
+        return self._localize_driver_desc(self._driver_status)
 
     def uninstall_driver(self) -> tuple[bool, str]:
         """执行当前平台驱动卸载动作，并强制刷新检测缓存。"""
         desc = self.driver_status()
-        ok, message = uninstall_driver(desc)
+        ok, raw_message = uninstall_driver(desc)
+        display = self._localize_message(raw_message)
         self._driver_status = None
         self._driver_at = 0.0
-        self.logger.info("驱动卸载: ok=%s %s", ok, message)
-        return ok, message
+        i18n.log_event(
+            self.logger, "info", "log.driver.uninstalled",
+            {
+                "ok": ok,
+                "message": raw_message if isinstance(raw_message, i18n.LocalizedText) else display,
+            },
+        )
+        return ok, display
 
     def rotate_pair_code(self) -> str:
         """生成并保存新的 6 位配对码，立即对后续鉴权生效（已连接会话保持）。"""
@@ -1015,15 +1290,21 @@ class VobeServer:
         except Exception:
             self.cfg["pair_code"] = old
             raise
-        self.logger.info("配对码已更换（已连接会话保持，新连接需使用新配对码）")
+        i18n.log_event(self.logger, "info", "log.pair.rotated")
         return new_code
 
     def clear_recordings(self) -> dict:
         """清空本地落盘音频文件；正在写入的当前文件保留，不影响本次收音。"""
         active = str(getattr(self.audio, "current_file", "") or "")
         result = clear_recording_files(self.audio.save_dir, keep={active} if active else None)
-        self.logger.info("清空本地音频落盘：删除=%s 释放=%s 失败=%s",
-                         result["deleted"], result["freed"], len(result["failed"]))
+        i18n.log_event(
+            self.logger, "info", "log.save.cleared",
+            {
+                "deleted": result["deleted"],
+                "freed": result["freed"],
+                "failed": len(result["failed"]),
+            },
+        )
         return result
 
     def set_save_enabled(self, enabled: bool) -> bool:
@@ -1039,7 +1320,9 @@ class VobeServer:
             audio_cfg["save_enabled"] = old
             self.audio.set_save_enabled(old)
             raise
-        self.logger.info("音频本地落盘已%s", "开启（下一次收音写入）" if enabled else "关闭")
+        i18n.log_event(
+            self.logger, "info", "log.save.enabled" if enabled else "log.save.disabled"
+        )
         return enabled
 
     def _discovery_info(self) -> dict[str, Any]:
@@ -1053,6 +1336,16 @@ class VobeServer:
 
     def _record_instruction(self, label: str) -> None:
         self._last_instruction = label or "—"
+        self._last_instruction_code = ""
+        self._last_instruction_params = {}
+        self._last_instruction_time = time.strftime("%H:%M:%S")
+
+    def _record_instruction_code(self, code: str,
+                                 params: dict[str, Any] | None = None) -> None:
+        values = dict(params or {})
+        self._last_instruction_code = str(code)
+        self._last_instruction_params = values
+        self._last_instruction = i18n.render(code, values, self._effective_locale())
         self._last_instruction_time = time.strftime("%H:%M:%S")
 
     def _ime_hotkey(self) -> str:
@@ -1067,9 +1360,11 @@ class VobeServer:
     def _ime_trigger_start(self, label: str = "") -> None:
         hotkey = self._ime_hotkey()
         if label:
-            self._record_instruction(label)
+            self._record_instruction_code(
+                "instr.hotkey", {"label": label, "combo": hotkey}
+            )
         if not hotkey:
-            self.logger.info("输入法语音热键未启用或热键为空")
+            i18n.log_event(self.logger, "info", "log.hotkey.disabled")
             return
         mode = str(self.cfg["ime"].get("voice_mode", "hold")).lower()
         self._ime_active_hotkey = hotkey
@@ -1077,21 +1372,30 @@ class VobeServer:
             if mode == "toggle":
                 self.backend.press_combo(hotkey)
                 self._ime_held = False
-                self.logger.info("语音热键（单击切换）: %s", hotkey)
+                i18n.log_event(
+                    self.logger, "info", "log.hotkey.toggle", {"hotkey": hotkey}
+                )
             else:
                 self.backend.hold_combo(hotkey)
                 self._ime_held = True
-                self.logger.info("语音热键（按住）: 按下 %s", hotkey)
+                i18n.log_event(
+                    self.logger, "info", "log.hotkey.hold", {"hotkey": hotkey}
+                )
         except Exception as exc:
             self._ime_held = False
-            self.logger.exception("语音热键触发失败: %s", exc)
+            i18n.log_event(
+                self.logger, "error", "log.hotkey.trigger_failed",
+                {"detail": str(exc)}, exc_info=True,
+            )
 
     def _ime_release_safely(self) -> None:
         if self._ime_held:
             try:
                 self.backend.release_combo(self._ime_active_hotkey)
             except Exception:
-                self.logger.exception("兜底释放语音热键失败")
+                i18n.log_event(
+                    self.logger, "error", "log.hotkey.release_failed", exc_info=True
+                )
             self._ime_held = False
 
     async def ws_handler(self, request: web.Request) -> web.WebSocketResponse:
@@ -1100,17 +1404,34 @@ class VobeServer:
         origin_header = headers.get("Origin", "") if hasattr(headers, "get") else ""
         host_header = getattr(request, "host", "")
         if not self._ws_origin_allowed(request):
-            self.logger.warning(
-                "拒绝 WebSocket 来源: peer=%s origin=%r host=%r", peer, origin_header, host_header
+            i18n.log_event(
+                self.logger, "warning", "log.ws.bad_origin",
+                {"peer": peer, "origin": repr(origin_header), "host": repr(host_header)},
             )
-            raise web.HTTPForbidden(text="来源校验失败")
+            fields = self._msg_payload("err.bad_origin")
+            raise web.HTTPForbidden(
+                text=fields["message"],
+                headers={
+                    "X-Vobe-Message-Code": fields["message_code"],
+                    "X-Vobe-Message-Params": json.dumps(fields["params"], ensure_ascii=False),
+                },
+            )
         self._ensure_auth_guard()
         block_left = self._auth_block_remaining(peer)
         if block_left > 0:
-            self.logger.warning(
-                "拒绝 WebSocket 连接（鉴权失败次数过多）: peer=%s 剩余 %.0fs", peer, block_left
+            seconds = max(1, int(round(block_left)))
+            i18n.log_event(
+                self.logger, "warning", "log.ws.rate_limited",
+                {"peer": peer, "seconds": seconds},
             )
-            raise web.HTTPTooManyRequests(text="尝试次数过多，请稍后再试")
+            fields = self._msg_payload("err.rate_limited", {"seconds": seconds})
+            raise web.HTTPTooManyRequests(
+                text=fields["message"],
+                headers={
+                    "X-Vobe-Message-Code": fields["message_code"],
+                    "X-Vobe-Message-Params": json.dumps(fields["params"], ensure_ascii=False),
+                },
+            )
 
         # 心跳用于及时发现手机弱网/异常断连，避免录音与按住热键长期悬挂。
         ws = web.WebSocketResponse(heartbeat=10.0)
@@ -1121,14 +1442,20 @@ class VobeServer:
         client_key = id(ws)
         self._clients[client_key] = {"peer": peer, "since": time.strftime("%H:%M:%S"), "authed": False}
         self._ws_conns[client_key] = ws
-        self.logger.info("设备连接: %s，当前连接数 %d", peer, self._ws_count)
+        i18n.log_event(
+            self.logger, "info", "log.ws.connected",
+            {"peer": peer, "count": self._ws_count},
+        )
         auth_deadline = time.monotonic() + WS_AUTH_TIMEOUT_SECONDS
         try:
             while True:
                 if not session.authenticated:
                     remaining = auth_deadline - time.monotonic()
                     if remaining <= 0:
-                        self.logger.warning("WebSocket 未鉴权超时: peer=%s", peer)
+                        i18n.log_event(
+                            self.logger, "warning", "log.ws.auth_timeout",
+                            {"peer": peer},
+                        )
                         try:
                             await ws.close(code=4008, message=b"auth timeout")
                         except Exception:
@@ -1137,7 +1464,10 @@ class VobeServer:
                     try:
                         msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
                     except asyncio.TimeoutError:
-                        self.logger.warning("WebSocket 未鉴权超时: peer=%s", peer)
+                        i18n.log_event(
+                            self.logger, "warning", "log.ws.auth_timeout",
+                            {"peer": peer},
+                        )
                         try:
                             await ws.close(code=4008, message=b"auth timeout")
                         except Exception:
@@ -1157,14 +1487,25 @@ class VobeServer:
                         if session.authenticated:
                             self._clients[client_key]["authed"] = True
                     elif msg.type == WSMsgType.ERROR:
-                        self.logger.warning("WebSocket 错误: %s", ws.exception())
+                        i18n.log_event(
+                            self.logger, "warning", "log.ws.error",
+                            {"detail": str(ws.exception())},
+                        )
                     elif msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
                         break
                 except PermissionError as exc:
-                    await self._send(ws, {"type": "error", "message": str(exc)})
+                    raw = exc.args[0] if exc.args else str(exc)
+                    code = str(getattr(raw, "code", "") or "err.not_authenticated")
+                    params = dict(getattr(raw, "params", {}) or {})
+                    if not i18n.has_key(code):
+                        code, params = "err.not_authenticated", {}
+                    await self._send(ws, {"type": "error", **self._msg_payload(code, params)})
                 except Exception as exc:
-                    self.logger.exception("消息处理异常: %s", exc)
-                    await self._send(ws, {"type": "error", "message": "内部错误"})
+                    i18n.log_event(
+                        self.logger, "error", "log.ws.message_failed",
+                        {"detail": str(exc)}, exc_info=True,
+                    )
+                    await self._send(ws, {"type": "error", **self._msg_payload("err.internal")})
                 if getattr(ws, "closed", False):
                     break
         finally:
@@ -1179,7 +1520,10 @@ class VobeServer:
             if self._ws_count == 0:
                 self._connect_started_at = None
                 self._restore_default_input()
-            self.logger.info("设备断开: %s，当前连接数 %d", peer, self._ws_count)
+            i18n.log_event(
+                self.logger, "info", "log.ws.disconnected",
+                {"peer": peer, "count": self._ws_count},
+            )
             if changed:
                 await self._broadcast_audio_state("owner_disconnected")
         return ws
@@ -1201,6 +1545,8 @@ class VobeServer:
             "platform": self.backend.platform_name,
             "platform_display": self.backend.display_name,
             "title": self.cfg["web"].get("title", "VOBE"),
+            "locale": self._effective_locale(),
+            "available_locales": i18n.available_locales(),
             "connected": self._authed_count(),
             "session_uptime": self._status_uptime(),
             "audio": {
@@ -1226,7 +1572,7 @@ class VobeServer:
                 "wheel_ratio": mouse_cfg.get("wheel_ratio", 1.5),
                 "inertia": bool(mouse_cfg.get("inertia", True)),
             },
-            "shortcuts": list(self.cfg["web"].get("shortcuts", []) or []),
+            "shortcuts": config.normalize_shortcuts(self.cfg["web"].get("shortcuts", [])),
             "ime": {
                 "voice_trigger": ime_cfg.get("voice_trigger", "off"),
                 "voice_mode": ime_cfg.get("voice_mode", "hold"),
@@ -1238,10 +1584,33 @@ class VobeServer:
         """公开精简状态：手机页面与基础健康检查使用，不含配对码与本机诊断信息。"""
         return web.json_response(self._public_status_payload())
 
+    def _local_only_http_error(self) -> web.HTTPForbidden:
+        fields = self._msg_payload("err.local_only")
+        return web.HTTPForbidden(
+            text=fields["message"],
+            headers={
+                "X-Vobe-Message-Code": fields["message_code"],
+                "X-Vobe-Message-Params": json.dumps(fields["params"], ensure_ascii=False),
+            },
+        )
+
+    async def i18n_handler(self, request: web.Request) -> web.Response:
+        """下发指定语言的界面字典；公开只读，不含任何本机信息。"""
+        locale = str(request.match_info.get("locale", "") or "")
+        if locale not in i18n.SUPPORTED_LOCALES:
+            return web.json_response(
+                {"error": "unsupported_locale", "locale": locale,
+                 "available_locales": i18n.available_locales()},
+                status=404,
+            )
+        resp = web.json_response({"locale": locale, "messages": i18n.messages_for(locale)})
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
     async def local_status_handler(self, request: web.Request) -> web.Response:
         """本机看板专用完整状态；仅允许 localhost 访问。"""
         if not self._is_local_request(request):
-            raise web.HTTPForbidden(text="仅本机可访问")
+            raise self._local_only_http_error()
         payload = self._public_status_payload()
         audio_cfg = self.cfg.get("audio", {}) or {}
         payload["audio"].update({
@@ -1250,11 +1619,20 @@ class VobeServer:
         })
         payload["default_input"] = self._default_input_state()
         has_cert = self._cert_pair is not None
+        permission_code = str(getattr(self, "_permission_code", "") or "")
+        permission_params = dict(getattr(self, "_permission_params", {}) or {})
+        permission_message = (
+            i18n.render(permission_code, permission_params, self._effective_locale())
+            if permission_code else self._permission_message
+        )
         payload.update({
             "pair_code": str(self.cfg.get("pair_code", "")),
             "platform_permission": {
                 "ok": self._permission_ok,
-                "message": self._permission_message,
+                "message": permission_message,
+                "message_code": permission_code,
+                "code": permission_code,
+                "params": i18n.localize_value(permission_params, self._effective_locale()),
             },
             "host": self.cfg["host"],
             "port": self.cfg["port"],
@@ -1264,7 +1642,6 @@ class VobeServer:
                 "enabled": self._discovery.enabled,
                 "running": self._discovery.running,
             },
-            "last_instruction": self._last_instruction,
             "last_instruction_time": self._last_instruction_time,
             "lan_ip": self._lan_ip(),
             "https_enabled": has_cert,
@@ -1273,12 +1650,13 @@ class VobeServer:
             "cert_error": self._cert_error,
             "startup_error": self._startup_error,
         })
+        payload.update(self._instruction_payload())
         return web.json_response(payload)
 
     async def debug_handler(self, request: web.Request) -> web.Response:
         """深度调试信息；仅允许 localhost 访问。"""
         if not self._is_local_request(request):
-            raise web.HTTPForbidden(text="仅本机可访问")
+            raise self._local_only_http_error()
         return web.json_response({
             "server_id": id(self),
             "pid": os.getpid(),
@@ -1315,6 +1693,7 @@ class VobeServer:
         app.router.add_get("/", self.index_handler)
         app.router.add_get("/ws", self.ws_handler)
         app.router.add_get("/api/status", self.status_handler)
+        app.router.add_get("/api/i18n/{locale}", self.i18n_handler)
         app.router.add_get("/api/local/status", self.local_status_handler)
         app.router.add_get("/api/debug", self.debug_handler)
         app.router.add_static("/static", path=config.STATIC_DIR, name="static")
@@ -1373,5 +1752,5 @@ def bind_tls(server: VobeServer) -> ssl.SSLContext | None:
     ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ssl_ctx.load_cert_chain(cert_pair[0], cert_pair[1])
     server.mark_tls_bound()
-    server.log_startup("TLS context 已集中加载并准备绑定站点")
+    server.log_startup("TLS context loaded centrally; ready to bind site")
     return ssl_ctx

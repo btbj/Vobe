@@ -14,6 +14,8 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 
+from ... import i18n
+
 CLSID_MMDeviceEnumerator = "BCDE0395-E52F-467C-8E3D-C4579291692E"
 IID_IMMDeviceEnumerator = "A95664D2-9614-4F35-A746-DE8DB63617E6"
 CLSID_PolicyConfig = "870AF99C-171D-4F9E-AF0D-E63DF40C2BC9"
@@ -106,7 +108,7 @@ class DefaultAudioInput:
         self._saved_id: str | None = None
         self._saved_name: str | None = None
         self._switched = False
-        self._status = "未改动默认麦克风"
+        self._status = i18n.LocalizedText("msg.di.untouched")
 
     @property
     def switched(self) -> bool:
@@ -115,6 +117,12 @@ class DefaultAudioInput:
     @property
     def status(self) -> str:
         return self._status
+
+    def set_input_keyword(self, input_keyword: str) -> None:
+        """更新匹配虚拟录音端的关键字；状态查询用空关键字创建的实例也可复用。"""
+        keyword = (input_keyword or "").strip().lower()
+        if keyword:
+            self._keyword = keyword
 
     # ---- 内部 COM 枚举 ----
     def _enumerator(self):
@@ -193,7 +201,7 @@ class DefaultAudioInput:
         if self._switched:
             return True, self._status
         if not self._keyword:
-            self._status = "未配置虚拟麦克风关键字"
+            self._status = i18n.LocalizedText("msg.di.no_virtual_keyword")
             return False, self._status
         try:
             ole32.CoInitializeEx(None, 0x2)
@@ -202,15 +210,24 @@ class DefaultAudioInput:
             devices = self._enumerate(enum)
             virtual = next((d for d in devices if self._keyword in d[1].lower()), None)
             if virtual is None:
-                self._status = f"未找到虚拟麦克风（{self._keyword}）"
-                self._logger.warning("未找到匹配 '%s' 的输入端点，保持默认麦克风不变", self._keyword)
+                preview = ", ".join(name for _, name in devices[:5]) or "-"
+                self._status = i18n.LocalizedText(
+                    "msg.di.not_found", {"keyword": self._keyword, "preview": preview}
+                )
+                i18n.log_event(
+                    self._logger, "warning", "log.mic.not_found",
+                    {"keyword": self._keyword},
+                )
                 return False, self._status
 
             if default_id == virtual[0]:
                 # 当前默认已是虚拟声卡：未改动系统设置，无需记录原设备，断开时也不应“恢复”。
                 self._switched = False
-                self._status = f"默认麦克风已是 {virtual[1]}"
-                self._logger.info("当前默认麦克风已是虚拟声卡: %s", virtual[1])
+                self._status = i18n.LocalizedText("msg.di.already", {"device": virtual[1]})
+                i18n.log_event(
+                    self._logger, "info", "log.mic.already_virtual",
+                    {"device": virtual[1]},
+                )
                 return True, self._status
 
             self._saved_id, self._saved_name = default_id, default_name
@@ -218,34 +235,44 @@ class DefaultAudioInput:
             self._set_default(policy, virtual[0])
             chk_id, _ = self._default(enum)
             if chk_id != virtual[0]:
-                raise OSError("切换后核对默认端点未生效")
+                raise OSError("switch verification failed")
             self._switched = True
-            self._status = f"默认麦克风：{virtual[1]}"
-            self._logger.info("默认麦克风已切换: %s -> %s", default_name or "原设备", virtual[1])
+            self._status = i18n.LocalizedText("msg.di.switched", {"device": virtual[1]})
+            i18n.log_event(
+                self._logger, "info", "log.mic.switched",
+                {"previous": default_name or "-", "device": virtual[1]},
+            )
             return True, self._status
         except Exception as exc:
-            self._logger.exception("切换默认麦克风失败: %s", exc)
-            self._status = f"切换默认麦克风失败：{exc}"
+            i18n.log_event(
+                self._logger, "error", "log.mic.switch_failed",
+                {"detail": str(exc)}, exc_info=True,
+            )
+            self._status = i18n.LocalizedText("msg.di.switch_failed", {"detail": str(exc)})
             return False, self._status
 
     def restore(self) -> tuple[bool, str]:
         """切回连接前记录的默认麦克风。未发生过切换时保持现状。"""
         if not self._switched:
-            self._status = "未改动默认麦克风"
+            self._status = i18n.LocalizedText("msg.di.untouched")
             return True, self._status
         if not self._saved_id:
             self._switched = False
-            self._status = "缺少原默认麦克风记录"
+            self._status = i18n.LocalizedText("msg.di.no_saved")
             return False, self._status
         try:
             ole32.CoInitializeEx(None, 0x2)
             policy = self._policy()
             self._set_default(policy, self._saved_id)
             self._switched = False
-            self._status = f"默认麦克风已恢复：{self._saved_name or self._saved_id}"
-            self._logger.info("默认麦克风已恢复: %s", self._saved_name or self._saved_id)
+            restored = self._saved_name or self._saved_id
+            self._status = i18n.LocalizedText("msg.di.restored", {"device": restored})
+            i18n.log_event(self._logger, "info", "log.mic.restored", {"device": restored})
             return True, self._status
         except Exception as exc:
-            self._logger.exception("恢复默认麦克风失败: %s", exc)
-            self._status = f"恢复默认麦克风失败：{exc}"
+            i18n.log_event(
+                self._logger, "error", "log.mic.restore_failed",
+                {"detail": str(exc)}, exc_info=True,
+            )
+            self._status = i18n.LocalizedText("msg.di.restore_failed", {"detail": str(exc)})
             return False, self._status

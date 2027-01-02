@@ -21,6 +21,7 @@ import subprocess
 import time
 
 from .base import PlatformBackend, sounddevice_input_names, split_combo
+from ... import i18n
 
 # 规范修饰名 -> (左 keysym 名, 右 keysym 名)
 X11_MODIFIER_KEYSYMS = {
@@ -73,10 +74,7 @@ X11_WHEEL_DOWN = 5
 _X_TRUE = 1
 _X_FALSE = 0
 _CURRENT_TIME = 0
-_WAYLAND_HINT = (
-    "无法连接 X11 显示：当前可能是原生 Wayland 会话，XTest 仅对 X11/XWayland 应用生效；"
-    "请改用 X11 会话登录（如 Ubuntu 登录界面选择 “Ubuntu on Xorg”）"
-)
+_WAYLAND_HINT = "msg.perm.linux.wayland"
 
 
 def keysym_name(name: str) -> str:
@@ -86,7 +84,7 @@ def keysym_name(name: str) -> str:
         return X11_KEYSYM_NAMES[key]
     if len(key) == 1 and key.isalnum():
         return key
-    raise ValueError(f"无法识别的按键: {name}")
+    raise ValueError(f"Unsupported key: {name}")
 
 
 def parse_source_blocks(text: str) -> list[dict[str, str]]:
@@ -133,8 +131,9 @@ class LinuxBackend(PlatformBackend):
             xlib = ctypes.CDLL(x11_name)
             xtst = ctypes.CDLL(xtst_name)
         except OSError as exc:
-            raise RuntimeError(
-                f"加载 X11/XTest 动态库失败（需要 libX11 与 libXtst，例如 apt install libxtst6）: {exc}"
+            detail = i18n.LocalizedText("msg.perm.linux.lib_error", {"detail": str(exc)})
+            raise i18n.LocalizedError(
+                "msg.perm.linux.error", {"detail": detail}
             ) from exc
 
         xlib.XOpenDisplay.restype = ctypes.c_void_p
@@ -156,7 +155,7 @@ class LinuxBackend(PlatformBackend):
 
         display = xlib.XOpenDisplay(None)
         if not display:
-            raise RuntimeError(_WAYLAND_HINT)
+            raise i18n.LocalizedError("msg.perm.linux.wayland")
         self._xlib = xlib
         self._xtst = xtst
         self._display = display
@@ -165,9 +164,11 @@ class LinuxBackend(PlatformBackend):
     def permission_status(self) -> tuple[bool, str]:
         try:
             self._load()
+        except i18n.LocalizedError as exc:
+            return False, i18n.LocalizedText(exc.code, exc.params)
         except Exception as exc:
-            return False, str(exc)
-        return True, "X11 XTest 就绪（无需额外授权）"
+            return False, i18n.LocalizedText("msg.perm.linux.error", {"detail": str(exc)})
+        return True, i18n.LocalizedText("msg.perm.linux.ready")
 
     # ---- X11 基础调用 ----
     def _flush(self) -> None:
@@ -179,10 +180,10 @@ class LinuxBackend(PlatformBackend):
             return cached
         sym = self._xlib.XStringToKeysym(keysym.encode("utf-8"))
         if not sym:
-            raise ValueError(f"X11 无法识别 keysym: {keysym}")
+            raise ValueError(f"X11 cannot resolve keysym: {keysym}")
         code = int(self._xlib.XKeysymToKeycode(self._display, sym))
         if not code:
-            raise ValueError(f"X11 无法映射 keycode: {keysym}")
+            raise ValueError(f"X11 cannot map keycode: {keysym}")
         self._keycode_cache[keysym] = code
         return code
 
@@ -234,7 +235,7 @@ class LinuxBackend(PlatformBackend):
         self._load()
         modifiers, mains = split_combo(code)
         if not modifiers and not mains:
-            raise ValueError("空的按键指令")
+            raise ValueError("Empty key combination")
         pressed: list[int] = []
         for is_right, canon, _raw in modifiers:
             kc = self._modifier_keycode(canon, is_right)
@@ -255,7 +256,7 @@ class LinuxBackend(PlatformBackend):
         self._load()
         modifiers, mains = split_combo(code)
         if not modifiers and not mains:
-            raise ValueError("空的按键指令")
+            raise ValueError("Empty key combination")
         for is_right, canon, _raw in modifiers:
             self._key(self._modifier_keycode(canon, is_right), True)
         for main in mains:
@@ -287,16 +288,24 @@ class LinuxBackend(PlatformBackend):
     def _which_pactl() -> str | None:
         return shutil.which("pactl")
 
+    @staticmethod
+    def _cli_missing_message() -> str:
+        return i18n.LocalizedText(
+            "msg.di.cli_missing",
+            {"cli": "pactl", "install": "pulseaudio-utils / pipewire-pulse"},
+        )
+
     def _run_pactl(self, *args: str) -> subprocess.CompletedProcess:
         exe = self._which_pactl()
         if not exe:
-            raise FileNotFoundError("未找到 pactl 命令（需要 PulseAudio 或 PipeWire-pulse）")
+            raise FileNotFoundError(self._cli_missing_message())
         return subprocess.run([exe, *args], capture_output=True, text=True, timeout=5)
 
     def _list_sources(self) -> list[dict[str, str]]:
         res = self._run_pactl("list", "sources")
         if res.returncode != 0:
-            raise RuntimeError(res.stderr.strip() or f"pactl list sources 失败（{res.returncode}）")
+            detail = res.stderr.strip() or f"pactl list sources exited with code {res.returncode}"
+            raise RuntimeError(detail)
         return parse_source_blocks(res.stdout)
 
     def _current_default_source(self) -> str:
@@ -333,15 +342,15 @@ class LinuxBackend(PlatformBackend):
     def switch_default_input(self, keyword: str) -> tuple[bool, str]:
         kw = str(keyword or "").strip().lower()
         if not kw:
-            return False, "未配置默认麦克风关键字"
+            return False, i18n.LocalizedText("msg.di.no_keyword")
         if not self._which_pactl():
-            return False, "未找到 pactl 命令（需要 PulseAudio 或 PipeWire-pulse）"
+            return False, self._cli_missing_message()
         try:
             sources = self._list_sources()
         except Exception as exc:
-            return False, f"枚举音频输入源失败: {exc}"
+            return False, i18n.LocalizedText("msg.di.list_failed", {"detail": str(exc)})
         if not sources:
-            return False, "系统未报告任何录音源"
+            return False, i18n.LocalizedText("msg.di.no_sources")
         match = None
         for item in sources:
             haystack = f"{item.get('name', '')} {item.get('description', '')}".lower()
@@ -349,8 +358,12 @@ class LinuxBackend(PlatformBackend):
                 match = item
                 break
         if match is None:
-            preview = "、".join((item.get("description") or item.get("name", "")) for item in sources[:5])
-            return False, f"未找到名称包含 {keyword} 的录音源（可用: {preview}）"
+            preview = ", ".join(
+                (item.get("description") or item.get("name", "")) for item in sources[:5]
+            ) or "-"
+            return False, i18n.LocalizedText(
+                "msg.di.not_found", {"keyword": keyword, "preview": preview}
+            )
         target = match["name"]
         current = self._current_default_source()
         if current and current != target:
@@ -358,26 +371,32 @@ class LinuxBackend(PlatformBackend):
         try:
             res = self._run_pactl("set-default-source", target)
         except Exception as exc:
-            return False, f"切换默认录音源失败: {exc}"
+            return False, i18n.LocalizedText("msg.di.switch_failed", {"detail": str(exc)})
         if res.returncode != 0:
-            return False, f"切换默认录音源失败: {res.stderr.strip() or res.returncode}"
+            return False, i18n.LocalizedText(
+                "msg.di.switch_failed",
+                {"detail": res.stderr.strip() or str(res.returncode)},
+            )
         verified = self._current_default_source()
         if verified and verified != target:
-            return False, f"切换未生效，当前默认源仍为 {verified}"
+            return False, i18n.LocalizedText("msg.di.verify_failed", {"device": verified})
         label = match.get("description") or target
-        return True, f"默认麦克风已切换为 {label}"
+        return True, i18n.LocalizedText("msg.di.switched", {"device": label})
 
     def restore_default_input(self) -> tuple[bool, str]:
         saved = self._saved_source
         if not saved:
-            return True, "未改动默认麦克风"
+            return True, i18n.LocalizedText("msg.di.untouched")
         if not self._which_pactl():
-            return False, "未找到 pactl 命令，无法恢复默认麦克风"
+            return False, self._cli_missing_message()
         try:
             res = self._run_pactl("set-default-source", saved)
         except Exception as exc:
-            return False, f"恢复默认麦克风失败: {exc}"
+            return False, i18n.LocalizedText("msg.di.restore_failed", {"detail": str(exc)})
         self._saved_source = None
         if res.returncode != 0:
-            return False, f"恢复默认麦克风失败: {res.stderr.strip() or res.returncode}"
-        return True, f"默认麦克风已恢复为 {saved}"
+            return False, i18n.LocalizedText(
+                "msg.di.restore_failed",
+                {"detail": res.stderr.strip() or str(res.returncode)},
+            )
+        return True, i18n.LocalizedText("msg.di.restored", {"device": saved})

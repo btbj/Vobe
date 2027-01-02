@@ -26,6 +26,8 @@ import time
 from collections import deque
 from typing import Any, Callable, Optional
 
+from .. import i18n
+
 # 新配置语义：允许的最大缓冲延迟（秒）、异常内存硬上限、收尾最大等待（秒）
 DEFAULT_BUFFER_MAX_SECONDS = 2.0
 DEFAULT_BUFFER_MAX_BYTES = 1024 * 1024
@@ -36,11 +38,18 @@ FORCE_STOP_JOIN_TIMEOUT = 1.5
 
 
 class _RtFatal(Exception):
-    """实时输出不可恢复错误，携带稳定错误码。"""
+    """实时输出不可恢复错误，携带稳定错误码、文案键与参数。"""
 
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
+    def __init__(self, code: str, message_code: str = "",
+                 params: dict[str, Any] | None = None):
         self.code = code
+        self.message_code = message_code or f"rt.error.{code}"
+        self.params = dict(params or {})
+        message = i18n.render(
+            self.message_code if i18n.has_key(self.message_code) else "rt.error.generic",
+            self.params,
+        )
+        super().__init__(message)
         self.message = message
 
 
@@ -222,6 +231,8 @@ class RealtimeAudioOutput:
         self._device_name = ""
         self._error = ""
         self._error_code = ""
+        self._error_message_code = ""
+        self._error_params: dict[str, Any] = {}
         self._state = "idle"
         self._session_id = 0
         self._fatal_notified_session = -1
@@ -280,33 +291,68 @@ class RealtimeAudioOutput:
         return idx, label
 
     # ---- 错误上报 ----
-    def _mark_fatal(self, code: str, message: str, session_id: int) -> None:
+    @staticmethod
+    def _overflow_params(live: _LiveAudioInput) -> dict[str, Any]:
+        reason = (
+            i18n.LocalizedText("rt.reason.seconds")
+            if live.abort_reason == "seconds"
+            else i18n.LocalizedText("rt.reason.bytes")
+        )
+        return {"reason": reason}
+
+    def _mark_fatal(self, code: str, message: str, session_id: int,
+                    message_code: str | None = None,
+                    params: dict[str, Any] | None = None) -> None:
         callback = None
+        code = str(code or "rt_error")
+        if not message_code:
+            candidate = f"rt.error.{code}"
+            message_code = candidate if i18n.has_key(candidate) else "rt.error.generic"
+        values = dict(params or {"detail": str(message or "")})
         with self._cond:
             if session_id != self._session_id:
                 return
             if self._fatal_notified_session == session_id:
                 return
             self._fatal_notified_session = session_id
-            self._error_code = str(code or "rt_error")
-            self._error = str(message or "实时输出异常")
+            self._error_code = code
+            self._error_message_code = message_code
+            self._error_params = values
+            self._error = i18n.render(message_code, values)
             self._state = "error"
             self._running = False
             callback = self._on_fatal
-        self._logger.warning("实时输出异常[%s]: %s", self._error_code, self._error)
+            error_text = self._error
+        i18n.log_event(
+            self._logger, "warning", "log.rt.error",
+            {"code": self._error_code, "detail": error_text},
+        )
         if callback is not None:
             try:
-                callback(session_id, self._error_code, self._error)
+                callback(session_id, self._error_code, error_text)
             except Exception:
-                self._logger.exception("实时输出 fatal 回调执行失败")
+                i18n.log_event(
+                    self._logger, "error", "log.rt.fatal_callback_failed",
+                    exc_info=True,
+                )
 
-    def _set_start_error(self, code: str, message: str) -> None:
+    def _set_start_error(self, code: str, message_code: str,
+                         params: dict[str, Any] | None = None) -> None:
+        values = dict(params or {})
+        if not i18n.has_key(message_code):
+            message_code = "rt.error.generic"
         with self._cond:
             self._error_code = code
-            self._error = message
+            self._error_message_code = message_code
+            self._error_params = values
+            self._error = i18n.render(message_code, values)
             self._state = "error"
             self._running = False
-        self._logger.warning("实时输出不可用: %s", message)
+            error_text = self._error
+        i18n.log_event(
+            self._logger, "warning", "log.rt.unavailable",
+            {"detail": error_text},
+        )
 
     # ---- 生命周期 ----
     def start(self) -> None:
@@ -320,6 +366,8 @@ class RealtimeAudioOutput:
                 self._bytes = 0
                 self._error = ""
                 self._error_code = ""
+                self._error_message_code = ""
+                self._error_params = {}
                 self._state = "idle"
                 self._fatal_notified_session = -1
                 self._rejected_bytes = 0
@@ -328,21 +376,24 @@ class RealtimeAudioOutput:
                 self._running = False
 
             if not self.enabled:
-                self._logger.info("实时输出已关闭（audio.rt_output_enabled=false）")
+                i18n.log_event(self._logger, "info", "log.rt.disabled")
                 return
 
             try:
                 import av  # noqa: F401
                 import sounddevice as sd
             except Exception as exc:
-                self._set_start_error("rt_missing_dependency", f"缺少依赖: {exc}")
+                self._set_start_error(
+                    "rt_missing_dependency", "rt.error.rt_missing_dependency",
+                    {"detail": str(exc)},
+                )
                 return
 
             idx, desc = self._pick_device()
             if idx is None:
                 self._set_start_error(
-                    "rt_device_missing",
-                    f"未找到输出设备（关键字 {self.device_keyword}）",
+                    "rt_device_missing", "rt.error.rt_device_missing",
+                    {"keyword": self.device_keyword},
                 )
                 return
 
@@ -356,7 +407,10 @@ class RealtimeAudioOutput:
                 )
                 stream.start()
             except Exception as exc:
-                self._set_start_error("rt_device_open_failed", f"打开输出设备失败: {exc}")
+                self._set_start_error(
+                    "rt_device_open_failed", "rt.error.rt_device_open_failed",
+                    {"detail": str(exc)},
+                )
                 return
 
             live = _LiveAudioInput(
@@ -376,7 +430,10 @@ class RealtimeAudioOutput:
                     daemon=True,
                 )
                 self._thread.start()
-            self._logger.info("实时输出已开启: %s @ %dHz（会话 %d）", desc, self.sample_rate, session_id)
+            i18n.log_event(
+                self._logger, "info", "log.rt.started",
+                {"device": desc, "rate": self.sample_rate, "session": session_id},
+            )
 
     def _close_stream_quietly(self, stream) -> None:
         if stream is None:
@@ -427,8 +484,9 @@ class RealtimeAudioOutput:
         with self._op_lock:
             was_running = self._stop_locked()
             if was_running:
-                self._logger.info(
-                    "实时输出已停止: frames=%d bytes=%d", self._frames, self._bytes
+                i18n.log_event(
+                    self._logger, "info", "log.rt.stopped",
+                    {"frames": self._frames, "bytes": self._bytes},
                 )
 
     def finish(self, timeout: float | None = None) -> str:
@@ -478,9 +536,9 @@ class RealtimeAudioOutput:
             thread.join(timeout=wait_timeout)
 
         if thread is not None and thread.is_alive():
-            self._logger.warning(
-                "实时输出收尾超时（等待 %.2fs，积压约 %.2fs），强制停止",
-                wait_timeout, backlog,
+            i18n.log_event(
+                self._logger, "warning", "log.rt.finish_timeout",
+                {"wait": f"{wait_timeout:.2f}", "backlog": f"{backlog:.2f}"},
             )
             if live is not None:
                 live.abort("timeout")
@@ -498,11 +556,19 @@ class RealtimeAudioOutput:
         result = "error" if failed else "finished"
         self._last_finish_result = result
         if result == "finished" and was_running:
-            self._logger.info(
-                "实时输出收尾完成: frames=%d bytes=%d", self._frames, self._bytes
+            i18n.log_event(
+                self._logger, "info", "log.rt.finished",
+                {"frames": self._frames, "bytes": self._bytes},
             )
         elif result == "error":
-            self._logger.warning("实时输出收尾失败: %s", self._error or self._error_code)
+            detail = (
+                i18n.LocalizedText(self._error_message_code, self._error_params)
+                if self._error_message_code else self._error_code
+            )
+            i18n.log_event(
+                self._logger, "warning", "log.rt.finish_failed",
+                {"detail": detail},
+            )
         return result
 
     def _cleanup_finished_locked(self, live, thread, force: bool = False) -> None:
@@ -543,13 +609,20 @@ class RealtimeAudioOutput:
             with self._cond:
                 self._rejected_bytes += len(data)
             if live.overflowed:
-                reason = "延迟超过上限" if live.abort_reason == "seconds" else "输入缓冲超过字节上限"
                 self._mark_fatal(
-                    "rt_overflow",
-                    f"实时输出缓冲溢出（{reason}），已结束本次语音输入",
-                    session_id,
+                    "rt_overflow", "", session_id,
+                    "rt.error.rt_overflow", self._overflow_params(live),
                 )
         return ok
+
+    def error_details(self) -> dict[str, Any]:
+        """返回未本地化的结构化错误信息，供服务端按连接语言重新渲染。"""
+        with self._cond:
+            return {
+                "code": self._error_code,
+                "message_code": self._error_message_code,
+                "params": dict(self._error_params),
+            }
 
     def status(self) -> dict:
         with self._cond:
@@ -558,6 +631,13 @@ class RealtimeAudioOutput:
             running = bool(self._running and state == "running")
             queued_bytes = live.queued_bytes() if live is not None else 0
             queued_age = live.oldest_age() if live is not None else 0.0
+            message_code = self._error_message_code
+            raw_params = dict(self._error_params)
+            error_text = (
+                i18n.render(message_code, raw_params)
+                if message_code else self._error
+            )
+            localized_params = i18n.localize_value(raw_params)
             return {
                 "enabled": self.enabled,
                 "state": state,
@@ -568,8 +648,12 @@ class RealtimeAudioOutput:
                 "bytes": int(self._bytes),
                 "queued_bytes": int(queued_bytes),
                 "queued_ms": int(round(queued_age * 1000)),
-                "error": self._error,
+                "error": error_text,
                 "error_code": self._error_code,
+                "error_message_code": message_code,
+                "error_params": localized_params,
+                "message_code": message_code,
+                "params": localized_params,
                 "rejected_bytes": int(self._rejected_bytes),
                 "last_finish_result": self._last_finish_result,
                 "session_id": int(self._session_id),
@@ -587,7 +671,9 @@ class RealtimeAudioOutput:
             self._bytes += len(pcm)
             self._frames += 1
         except Exception as exc:
-            raise _RtFatal("rt_write_error", f"写入输出设备失败: {exc}") from exc
+            raise _RtFatal(
+                "rt_write_error", "rt.error.rt_write_error", {"detail": str(exc)}
+            ) from exc
 
     def _decode_loop(self, stream, live: _LiveAudioInput, session_id: int | None = None) -> None:
         """持续从 live 流解封装并解码；不可恢复错误调用 _mark_fatal。"""
@@ -596,7 +682,10 @@ class RealtimeAudioOutput:
         try:
             import av
         except Exception as exc:
-            self._mark_fatal("rt_missing_dependency", f"缺少解码依赖: {exc}", session_id)
+            self._mark_fatal(
+                "rt_missing_dependency", "", session_id,
+                "rt.error.rt_missing_dependency", {"detail": str(exc)},
+            )
             return
 
         container = None
@@ -605,7 +694,9 @@ class RealtimeAudioOutput:
             if not prefix or self._session_id != session_id:
                 return
             if live.overflowed:
-                raise _RtFatal("rt_overflow", "实时输出缓冲溢出")
+                raise _RtFatal(
+                    "rt_overflow", "rt.error.rt_overflow", self._overflow_params(live)
+                )
             fmt = None
             if prefix.startswith(b"\x1a\x45\xdf\xa3"):
                 fmt = "webm"
@@ -621,7 +712,10 @@ class RealtimeAudioOutput:
             container = av.open(live, **open_kwargs)
             streams = list(container.streams.audio)
             if not streams:
-                raise _RtFatal("rt_decode_error", "未找到音频流")
+                raise _RtFatal(
+                    "rt_decode_error", "rt.error.rt_decode_error",
+                    {"detail": i18n.LocalizedText("msg.rt.no_stream")},
+                )
             audio_stream = streams[0]
             resampler = av.AudioResampler(
                 format="s16", layout="mono", rate=self.sample_rate
@@ -630,7 +724,9 @@ class RealtimeAudioOutput:
                 if not self._running or self._session_id != session_id:
                     break
                 if live.overflowed:
-                    raise _RtFatal("rt_overflow", "实时输出缓冲溢出")
+                    raise _RtFatal(
+                        "rt_overflow", "rt.error.rt_overflow", self._overflow_params(live)
+                    )
                 if packet.size <= 0:
                     continue
                 for frame in packet.decode():
@@ -639,24 +735,39 @@ class RealtimeAudioOutput:
                     for out in resampler.resample(frame):
                         self._write_frame(stream, out)
             if live.overflowed:
-                reason = "延迟超过上限" if live.abort_reason == "seconds" else "输入缓冲超过字节上限"
-                raise _RtFatal("rt_overflow", f"实时输出缓冲溢出（{reason}）")
+                raise _RtFatal(
+                    "rt_overflow", "rt.error.rt_overflow", self._overflow_params(live)
+                )
             if self._running and self._session_id == session_id:
                 for out in resampler.resample(None):
                     self._write_frame(stream, out)
         except _RtFatal as exc:
             if self._running and self._session_id == session_id:
-                self._mark_fatal(exc.code, exc.message, session_id)
+                self._mark_fatal(
+                    exc.code, exc.message, session_id, exc.message_code, exc.params
+                )
             elif live.overflowed and self._session_id == session_id:
-                self._mark_fatal("rt_overflow", exc.message, session_id)
+                self._mark_fatal(
+                    "rt_overflow", exc.message, session_id,
+                    "rt.error.rt_overflow", self._overflow_params(live),
+                )
         except Exception as exc:
             # 正常停止/收尾关闭输入流会返回 EOF，不记为错误
             if self._running and self._session_id == session_id:
-                self._mark_fatal("rt_decode_error", f"解码失败: {exc}", session_id)
+                self._mark_fatal(
+                    "rt_decode_error", "", session_id,
+                    "rt.error.rt_decode_error", {"detail": str(exc)},
+                )
             elif live.overflowed and self._session_id == session_id:
-                self._mark_fatal("rt_overflow", "实时输出缓冲溢出", session_id)
+                self._mark_fatal(
+                    "rt_overflow", "", session_id,
+                    "rt.error.rt_overflow", self._overflow_params(live),
+                )
             else:
-                self._logger.debug("实时输出解码异常: %s", exc)
+                i18n.log_event(
+                    self._logger, "debug", "log.rt.decode_debug",
+                    {"detail": str(exc)},
+                )
         finally:
             if container is not None:
                 try:
