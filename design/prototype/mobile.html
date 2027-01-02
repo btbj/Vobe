@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>VOBE 机架通道 · 手机端高保真原型</title>
+<style>
+  :root{
+    --canvas:#0E1113; --panel:#161A1D; --channel:#1F2429; --line:#2D333A; --line-strong:#3D444D;
+    --accent:#3CE3A2; --accent-hover:#66ECBC; --accent-soft:#1E3A30;
+    --ok:#35C789; --warn:#F0A04B; --error:#F2605C; --idle:#5C6570;
+    --text:#F1F4F5; --text-2:#9AA4AE; --text-disabled:#59616B; --stage-bg:#090B0D;
+    --mask:rgba(0,0,0,.5); --shadow-app:0 12px 40px rgba(0,0,0,.5);
+    --sans:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    --mono:Consolas,Menlo,"Cascadia Mono",monospace;
+  }
+  :root[data-theme="light"]{
+    --canvas:#F5F7F8; --panel:#FFFFFF; --channel:#EDF1F3; --line:#DCE2E6; --line-strong:#C3CCD2;
+    --accent:#0FA978; --accent-hover:#0C8F66; --accent-soft:#DCEFE7;
+    --ok:#1F9D6B; --warn:#C97A2B; --error:#D64541; --idle:#9AA4AC;
+    --text:#161B1E; --text-2:#5B6670; --text-disabled:#A6AEB6; --stage-bg:#E9EDEF;
+    --mask:rgba(20,30,35,.2); --shadow-app:0 12px 32px rgba(20,30,35,.14);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  [hidden]{display:none!important}
+  body{background:var(--stage-bg);color:var(--text);font-family:var(--sans);font-size:13;line-height:1.45}
+  /* 演示台 */
+  .demo-bar{position:sticky;top:0;z-index:50;background:var(--stage-bg);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .demo-bar h1{font-size:13;font-weight:600;margin-right:12;color:var(--text-2)}
+  .demo-btn{background:var(--channel);color:var(--text-2);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:12;cursor:pointer;font-family:var(--sans)}
+  .demo-btn.active{color:var(--accent);border-color:var(--accent)}
+  .demo-note{width:100%;color:var(--text-2);font-size:12;margin-top:2px}
+  .stage{padding:24px;display:flex;justify-content:center;gap:24px;flex-wrap:wrap}
+  /* 手机框 */
+  .phone{width:390px;height:844px;background:var(--canvas);border:1px solid var(--line-strong);border-radius:28px;overflow:hidden;display:flex;flex-direction:column;position:relative;box-shadow:var(--shadow-app)}
+  /* 状态条 */
+  .m-top{height:48px;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid var(--line)}
+  .m-status{display:flex;align-items:center;gap:7px;font-size:13;white-space:nowrap}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--idle);flex:none}
+  .dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.error{background:var(--error)} .dot.accent{background:var(--accent)}
+  .m-addr{flex:1;text-align:center;font-family:var(--mono);font-size:11px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .icon-btn{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--text-2);display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
+  .icon-btn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  /* 主区域 */
+  .m-main{flex:1;display:flex;flex-direction:column;gap:12px;padding:12px 16px;min-height:0}
+  .track-area{display:flex;gap:10px;flex:1;min-height:0}
+  .trackpad{flex:1;background:var(--channel);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:var(--text-2);position:relative}
+  .trackpad.disabled{opacity:.5}
+  .cross{width:22px;height:22px;stroke:var(--text-2);fill:none;stroke-width:1.6;stroke-linecap:round}
+  .track-hint{font-size:12;text-align:center;line-height:1.6}
+  .wheel{width:40px;background:var(--channel);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:10px 0;color:var(--text-2)}
+  .wheel .rail{flex:1;width:4px;background:var(--line);border-radius:2px;margin:10px 0;position:relative}
+  .wheel .thumb{position:absolute;top:30%;left:-3px;width:10px;height:56px;border-radius:5px;background:var(--accent)}
+  .wheel .wl{font-size:10;writing-mode:vertical-rl;letter-spacing:.1em}
+  /* 快捷键 */
+  .shortcuts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .keycap{background:var(--channel);border:1px solid var(--line);border-radius:10px;padding:10px 0;text-align:center}
+  .keycap .k{font-weight:600;font-size:13}
+  .keycap .m{font-family:var(--mono);font-size:10;color:var(--text-2);margin-top:3px}
+  /* 语音区 */
+  .voice-area{display:flex;flex-direction:column;gap:8px}
+  .level{display:flex;gap:3px;align-items:flex-end;height:18px;padding:0 2px}
+  .level i{flex:1;background:var(--line);border-radius:1px}
+  .level i.on{background:var(--accent)}
+  .voice-btn{border:1px solid var(--accent);background:var(--channel);color:var(--accent);border-radius:14px;padding:16px;display:flex;align-items:center;justify-content:center;gap:10px;font-size:16px;font-weight:600;cursor:pointer;font-family:var(--sans)}
+  .voice-btn.active{background:var(--accent-soft);color:var(--accent)}
+  .voice-btn:disabled{color:var(--text-disabled);border-color:var(--line);cursor:not-allowed}
+  .voice-btn .mic{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .voice-meta{display:flex;justify-content:space-between;font-size:11px;color:var(--text-2);font-family:var(--mono)}
+  .ime-tag{font-size:11px;color:var(--text-2);text-align:center}
+  /* 状态横幅 */
+  .banner{border-radius:10px;padding:10px 12px;font-size:12px;display:flex;gap:8px;align-items:flex-start}
+  .banner.error{border:1px solid var(--error);color:var(--error)}
+  .banner.warn{border:1px solid var(--warn);color:var(--warn)}
+  .banner .code{font-family:var(--mono);font-size:11px}
+  /* 设置抽屉 */
+  .mask{position:absolute;inset:0;background:var(--mask);display:none;z-index:20}
+  .mask.show{display:block}
+  .drawer{position:absolute;right:0;top:0;bottom:0;width:320px;background:var(--panel);border-left:1px solid var(--line);display:none;flex-direction:column;z-index:21;animation:none}
+  .drawer.show{display:flex}
+  .drawer-head{height:52px;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line)}
+  .drawer-head .mark{width:24px;height:24px}
+  .drawer-body{flex:1;overflow:auto;padding:8px 0}
+  .set-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;border-top:1px solid var(--line)}
+  .set-row .t{font-size:13}
+  .set-row .s{font-size:11px;color:var(--text-2);margin-top:2px}
+  .set-row .val{font-family:var(--mono);font-size:12px;color:var(--accent)}
+  .lang-btn{min-width:76px;height:30px;padding:0 10px;background:var(--channel);border:1px solid var(--line);border-radius:6px;color:var(--accent);font-size:12px;cursor:pointer;font-family:var(--sans)}
+  .drawer-foot{padding:16px;border-top:1px solid var(--line)}
+  .btn-danger{border:1px solid var(--error);color:var(--error);background:transparent;border-radius:10px;padding:12px;width:100%;font-size:13;cursor:pointer;font-family:var(--sans)}
+  .switch{width:38px;height:22px;border-radius:11px;background:var(--line);border:1px solid var(--line-strong);position:relative;cursor:pointer;flex:none}
+  .switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--text-2)}
+  .switch.on{background:var(--accent-soft);border-color:var(--accent)}
+  .switch.on::after{left:18px;background:var(--accent)}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></symbol>
+  <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></symbol>
+</svg>
+
+<div class="demo-bar">
+  <h1>手机端原型 · 机架通道</h1>
+  <button class="demo-btn" data-st="idle">① 默认待机</button>
+  <button class="demo-btn" data-st="hold-rec">② 按住说话</button>
+  <button class="demo-btn" data-st="toggle-rec">③ 单击切换</button>
+  <button class="demo-btn" data-st="finishing">④ 正在收尾</button>
+  <button class="demo-btn" data-st="denied">⑤ 权限拒绝</button>
+  <button class="demo-btn" data-st="rt-error">⑥ 实时输出异常</button>
+  <button class="demo-btn" data-st="settings">⑦ 设置抽屉</button>
+  <div class="demo-note">原型仅演示界面与状态；通信链路沿用现有后端。点击按钮切换关键状态，#状态 可直达。</div>
+</div>
+
+<div class="stage">
+<div class="phone" id="phone">
+
+  <header class="m-top">
+    <div class="m-status"><span class="dot ok" id="mDot"></span><span id="mStatus">已连接 · 待机</span></div>
+    <span class="m-addr" id="mAddr">192.168.50.42:8080</span>
+    <button class="icon-btn" id="themeToggle" title="切换日 / 夜主题">
+      <svg id="iconMoon"><use href="#i-moon"/></svg>
+      <svg id="iconSun" hidden><use href="#i-sun"/></svg>
+    </button>
+    <button class="icon-btn" id="settingsBtn" title="设置"><svg><use href="#i-settings"/></svg></button>
+  </header>
+
+  <main class="m-main">
+
+    <div class="banner error hidden" id="errBanner">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      <div><span id="errText">实时输出失败，音频未送入虚拟声卡。</span><div class="code" id="errCode">RT_OUTPUT_ERROR · 缓冲水位 1.8s</div></div>
+    </div>
+
+    <div class="track-area">
+      <div class="trackpad" id="trackpad">
+        <svg class="cross"><path d="M12 2v20M2 12h20"/></svg>
+        <div class="track-hint" id="trackHint">单指滑动移动 · 轻点左键<br>双指轻点右键</div>
+      </div>
+      <div class="wheel" aria-label="滚轮条">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-chevron-up"/></svg>
+        <div class="rail"><div class="thumb"></div></div>
+        <span class="wl">滚轮</span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-chevron-down"/></svg>
+      </div>
+    </div>
+
+    <section class="shortcuts">
+      <div class="keycap"><div class="k">复制</div><div class="m">Ctrl+C</div></div>
+      <div class="keycap"><div class="k">粘贴</div><div class="m">Ctrl+V</div></div>
+      <div class="keycap"><div class="k">回车</div><div class="m">Enter</div></div>
+      <div class="keycap"><div class="k">退格</div><div class="m">Backspace</div></div>
+      <div class="keycap"><div class="k">切换窗口</div><div class="m">Alt+Tab</div></div>
+      <div class="keycap"><div class="k">Esc</div><div class="m">Escape</div></div>
+    </section>
+
+    <section class="voice-area">
+      <div class="level" id="level"></div>
+      <button class="voice-btn" id="voiceBtn" disabled>
+        <svg class="mic"><use href="#i-mic"/></svg>
+        <span id="voiceLabel">连接后按住说话</span>
+      </button>
+      <div class="voice-meta">
+        <span id="audioInfo">WebM/Opus · 已传 0 分片</span>
+        <span id="modeTag">待机</span>
+      </div>
+      <div class="ime-tag" id="imeTag">语音热键：未启用</div>
+    </section>
+  </main>
+
+  <!-- 设置抽屉 -->
+  <div class="mask" id="mask"></div>
+  <aside class="drawer" id="drawer">
+    <div class="drawer-head">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M7 6.5h5L14.5 21h-5Z" fill="var(--accent)"/>
+        <path d="M25 6.5h-5L17.5 21h5Z" fill="var(--accent)"/>
+        <path d="M9.6 8.2 12 19.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity=".35"/>
+        <path d="M22.4 8.2 20 19.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity=".35"/>
+        <circle cx="16" cy="25" r="2.7" fill="var(--accent)"/><circle cx="16" cy="25" r="1.1" fill="var(--canvas)"/>
+      </svg>
+      <strong>连接与设置</strong>
+    </div>
+    <div class="drawer-body">
+      <div class="set-row"><div class="info"><div class="t">配对码</div><div class="s">看板当前 6 位码</div></div><span class="val">842916</span></div>
+      <div class="set-row"><div class="info"><div class="t">鼠标灵敏度</div><div class="s">范围 0.2 – 3.0</div></div><span class="val">1.0×</span></div>
+      <div class="set-row"><div class="info"><div class="t">滚轮灵敏度</div><div class="s">范围 0.5 – 4.0</div></div><span class="val">1.5×</span></div>
+      <div class="set-row"><div class="info"><div class="t">已连接设备</div><div class="s">当前唯一语音持有者</div></div><span class="val">1</span></div>
+      <div class="set-row"><div class="info"><div class="t">平台</div><div class="s">当前电脑端系统</div></div><span class="val">Windows</span></div>
+      <div class="set-row" id="language-row"><div class="info"><div class="t">语言</div><div class="s">两端界面语言保持一致</div></div><button class="val lang-btn" id="lang-btn" type="button" title="切换界面语言">中文</button></div>
+      <div class="set-row"><div class="info"><div class="t">默认麦克风</div><div class="s">配对时自动切换到虚拟录音端</div></div><div class="switch on"></div></div>
+      <div class="set-row"><div class="info"><div class="t">虚拟声卡输出</div><div class="s"><span id="drawer-rt-device">CABLE Output</span> · 输入法录音端</div></div><span class="val">输出中</span></div>
+      <div class="set-row"><div class="info"><div class="t">麦克风权限</div><div class="s">浏览器录音权限</div></div><span class="val" id="permVal">已授权</span></div>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn-danger">断开并重连</button>
+    </div>
+  </aside>
+
+</div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+/* ===== 日 / 夜主题 ===== */
+const root=document.documentElement;
+const iconSun=$('iconSun'),iconMoon=$('iconMoon');
+function applyTheme(t){root.dataset.theme=t;try{localStorage.setItem('vobe-theme',t);}catch(e){}
+  iconSun.hidden=t!=='light';iconMoon.hidden=t==='light';}
+let savedTheme=null;try{savedTheme=localStorage.getItem('vobe-theme');}catch(e){}
+applyTheme(savedTheme||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'));
+$('themeToggle').addEventListener('click',()=>applyTheme(root.dataset.theme==='light'?'dark':'light'));
+
+/* 电平 18 段 */
+(function(){const m=$('level');for(let i=0;i<18;i++)m.appendChild(document.createElement('i'));})();
+
+const STATE={
+  idle:{dot:'ok',status:'已连接 · 待机',label:'连接后按住说话',disabled:true,mode:'待机',audio:'WebM/Opus · 已传 0 分片',ime:'语音热键：未启用',level:0,track:true,drawer:false,err:false,perm:'已授权'},
+  'hold-rec':{dot:'accent',status:'录音中 · 128 片',label:'松开结束',disabled:false,mode:'按住说话',audio:'WebM/Opus · 已传 128 分片',ime:'语音热键：Ctrl+Alt+V 已按下',level:16,track:true,drawer:false,err:false,perm:'已授权'},
+  'toggle-rec':{dot:'accent',status:'录音中 · 96 片',label:'单击结束',disabled:false,mode:'单击切换',audio:'WebM/Opus · 已传 96 分片',ime:'语音热键：Ctrl+Alt+V 已按下',level:13,track:true,drawer:false,err:false,perm:'已授权'},
+  finishing:{dot:'warn',status:'正在收尾…',label:'正在收尾…',disabled:true,mode:'收尾中',audio:'等待尾音播放完成',ime:'热键释放中，请勿重复按下',level:5,track:true,drawer:false,err:false,perm:'已授权'},
+  denied:{dot:'error',status:'权限受限',label:'权限受限',disabled:true,mode:'不可用',audio:'麦克风权限未开启',ime:'请到系统浏览器设置中允许录音',level:0,track:false,drawer:false,err:true,perm:'未授权',banner:'warn',errText:'麦克风权限未开启，无法采集语音。',errCode:'在浏览器站点设置中允许录音后重连'},
+  'rt-error':{dot:'error',status:'输出异常',label:'录音不可用',disabled:true,mode:'链路异常',audio:'上行正常 · 输出失败',ime:'请检查虚拟声卡与输入法麦克风',level:0,track:true,drawer:false,err:true,perm:'已授权',banner:'error',errText:'实时输出失败，音频未送入虚拟声卡。',errCode:'RT_OUTPUT_ERROR · 缓冲水位 1.8s'},
+  settings:{dot:'ok',status:'已连接 · 待机',label:'连接后按住说话',disabled:true,mode:'待机',audio:'WebM/Opus · 已传 0 分片',ime:'语音热键：未启用',level:0,track:true,drawer:true,err:false,perm:'已授权'}
+};
+
+function applyState(st){
+  let s=STATE[st]||STATE.idle;
+  $('mDot').className='dot '+s.dot;$('mStatus').textContent=s.status;
+  $('voiceLabel').textContent=s.label;$('voiceBtn').disabled=s.disabled;
+  $('voiceBtn').classList.toggle('active',st==='hold-rec'||st==='toggle-rec');
+  $('modeTag').textContent=s.mode;$('audioInfo').textContent=s.audio;$('imeTag').textContent=s.ime;
+  $('trackpad').classList.toggle('disabled',!s.track);
+  $('errBanner').classList.toggle('hidden',!s.err);
+  if(s.err){$('errBanner').className='banner '+s.banner;$('errText').textContent=s.errText;$('errCode').textContent=s.errCode;}
+  $('drawer').classList.toggle('show',s.drawer);$('mask').classList.toggle('show',s.drawer);
+  $('permVal').textContent=s.perm;
+  const bars=$('level').querySelectorAll('i');
+  bars.forEach((b,i)=>{b.className='';if(i<s.level)b.classList.add('on');});
+}
+
+function setActive(st){document.querySelectorAll('.demo-btn').forEach(x=>x.classList.toggle('active',x.dataset.st===st));}
+document.querySelectorAll('.demo-btn').forEach(btn=>btn.addEventListener('click',()=>{
+  setActive(btn.dataset.st);applyState(btn.dataset.st);location.hash=btn.dataset.st;
+}));
+$('settingsBtn').addEventListener('click',()=>{
+  const open=!$('drawer').classList.contains('show');
+  $('drawer').classList.toggle('show',open);$('mask').classList.toggle('show',open);
+});
+$('mask').addEventListener('click',()=>{$('drawer').classList.remove('show');$('mask').classList.remove('show');});
+
+const init=(location.hash||'').replace('#','')||'idle';
+applyState(init);setActive(init);
+</script>
+</body>
+</html>

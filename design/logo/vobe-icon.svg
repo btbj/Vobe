@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" role="img" aria-label="VOBE 纯图标">
+  <!-- 纯图标：用于头像、设置项、窗口标题；与主图形同几何 -->
+  <path d="M7 6.5h5L14.5 21h-5Z" fill="#3CE3A2"/>
+  <path d="M25 6.5h-5L17.5 21h5Z" fill="#3CE3A2"/>
+  <path d="M9.6 8.2 12 19.3" stroke="#0E1113" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M22.4 8.2 20 19.3" stroke="#0E1113" stroke-width="1.5" stroke-linecap="round"/>
+  <circle cx="16" cy="25" r="2.7" fill="#3CE3A2"/>
+  <circle cx="16" cy="25" r="1.1" fill="#0E1113"/>
+</svg>

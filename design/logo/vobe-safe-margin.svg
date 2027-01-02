@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none" role="img" aria-label="VOBE 安全边距">
+  <rect width="320" height="180" fill="#0E1113"/>
+  <!-- 安全边距虚线框：四周留白 = 0.5 × 标记高度 -->
+  <rect x="96" y="32" width="128" height="112" stroke="#3D444D" stroke-width="1" stroke-dasharray="4 4"/>
+  <g transform="translate(128,56) scale(2)">
+    <path d="M7 6.5h5L14.5 21h-5Z" fill="#3CE3A2"/>
+    <path d="M25 6.5h-5L17.5 21h5Z" fill="#3CE3A2"/>
+    <path d="M9.6 8.2 12 19.3" stroke="#0E1113" stroke-width="1.5" stroke-linecap="round"/>
+    <path d="M22.4 8.2 20 19.3" stroke="#0E1113" stroke-width="1.5" stroke-linecap="round"/>
+    <circle cx="16" cy="25" r="2.7" fill="#3CE3A2"/>
+    <circle cx="16" cy="25" r="1.1" fill="#0E1113"/>
+  </g>
+  <text x="160" y="166" text-anchor="middle" font-family="Segoe UI, PingFang SC, sans-serif" font-size="12" fill="#9AA4AE">安全边距 = 0.5 × 标记高度，边距内不得出现文字、图标或其他图形</text>
+</svg>

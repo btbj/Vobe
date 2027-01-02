@@ -8,7 +8,7 @@ import logging
 import threading
 import unittest
 
-from src import auth, server
+from src import auth, i18n, server
 
 
 class FakeWs:
@@ -408,6 +408,10 @@ class AudioOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws.last("audio_started")["recording_id"], 1)
 
     async def test_rt_output_fatal_ends_session_releases_hotkey_and_notifies_owner(self):
+        old_locale = i18n.get_locale()
+        i18n.set_locale("zh-CN")
+        self.addCleanup(i18n.set_locale, old_locale)
+
         s = make_server()
         ws, key = add_conn(s, "owner")
         other_ws, _other_key = add_conn(s, "other")
@@ -422,6 +426,7 @@ class AudioOwnershipTests(unittest.IsolatedAsyncioTestCase):
 
         err = ws.last("rt_output_error")
         self.assertEqual(err["code"], "rt_overflow")
+        self.assertEqual(err["message_code"], "rt.error.rt_overflow")
         self.assertIn("缓冲溢出", err["message"])
         ended = ws.last("audio_ended")
         self.assertEqual(ended["reason"], "rt_error")

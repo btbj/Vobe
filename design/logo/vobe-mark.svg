@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" role="img" aria-label="VOBE 品牌标记">
+  <!-- 双槽 V 形通道：两路汇入，底部单端收束；视觉重心在 32 网格垂直居中 -->
+  <path d="M7 6.5h5L14.5 21h-5Z" fill="#3CE3A2"/>
+  <path d="M25 6.5h-5L17.5 21h5Z" fill="#3CE3A2"/>
+  <!-- 通道凹槽 -->
+  <path d="M9.6 8.2 12 19.3" stroke="#0E1113" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M22.4 8.2 20 19.3" stroke="#0E1113" stroke-width="1.5" stroke-linecap="round"/>
+  <!-- 收束端点 -->
+  <circle cx="16" cy="25" r="2.7" fill="#3CE3A2"/>
+  <circle cx="16" cy="25" r="1.1" fill="#0E1113"/>
+</svg>

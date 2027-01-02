@@ -21,8 +21,6 @@ if str(ROOT) not in sys.path:
 from src import auth, config, i18n, server  # noqa: E402
 from src.core import driver_check  # noqa: E402
 from src.core.platform.base import PlatformBackend  # noqa: E402
-from src.core.platform.macos import MacOSBackend  # noqa: E402
-from src.core.platform.windows import WindowsBackend  # noqa: E402
 from src.core.rt_output import RealtimeAudioOutput  # noqa: E402
 
 
@@ -323,15 +321,25 @@ class PlatformStructuredTests(unittest.TestCase):
         i18n.reload_catalogs()
         i18n.set_locale("zh-CN")
 
-    def test_base_and_windows_permission_messages_are_structured(self):
+    def test_base_permission_message_is_structured(self):
         ok, msg = PlatformBackend.permission_status(object())
         self.assertTrue(ok)
         self.assertEqual(getattr(msg, "code"), "msg.perm.generic.ready")
+
+    @unittest.skipUnless(
+        sys.platform == "win32",
+        "Windows 平台权限后端依赖 ctypes.WinDLL，仅在 Windows 执行",
+    )
+    def test_windows_permission_message_is_structured(self):
+        from src.core.platform.windows import WindowsBackend
+
         ok, msg = WindowsBackend.__new__(WindowsBackend).permission_status()
         self.assertTrue(ok)
         self.assertEqual(getattr(msg, "code"), "msg.perm.windows.ready")
 
     def test_macos_permission_returns_localized_codes(self):
+        from src.core.platform.macos import MacOSBackend
+
         backend = MacOSBackend.__new__(MacOSBackend)
         backend._bound = True
         backend._lib = SimpleNamespace(AXIsProcessTrusted=lambda: False)

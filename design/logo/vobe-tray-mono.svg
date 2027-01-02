@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="currentColor" role="img" aria-label="VOBE 托盘单色图标">
+  <!-- 托盘/任务栏单色：16px 下省略凹槽线与端点内孔，只保留双槽 V 与端点 -->
+  <path d="M7 6.5h5L14.5 21h-5Z"/>
+  <path d="M25 6.5h-5L17.5 21h5Z"/>
+  <circle cx="16" cy="25" r="2.7"/>
+</svg>

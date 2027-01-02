@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 360" fill="none" role="img" aria-label="VOBE 错误用法">
+  <rect width="600" height="360" fill="#0E1113"/>
+  <style>
+    .cell { fill:#161A1D; stroke:#2D333A; stroke-width:1; }
+    .cap { font: 12px "Segoe UI", "PingFang SC", sans-serif; fill:#9AA4AE; }
+    .bad { stroke:#D64545; stroke-width:2; stroke-linecap:round; }
+    .mark { fill:#3CE3A2; }
+  </style>
+
+  <!-- 1 渐变填充 -->
+  <g>
+    <rect class="cell" x="24" y="24" width="168" height="140" rx="6"/>
+    <defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3CE3A2"/><stop offset="1" stop-color="#7C3AED"/>
+    </linearGradient></defs>
+    <g transform="translate(76,44) scale(1.6)">
+      <path d="M7 6.5h5L14.5 21h-5Z" fill="url(#g1)"/>
+      <path d="M25 6.5h-5L17.5 21h5Z" fill="url(#g1)"/>
+      <circle cx="16" cy="25" r="2.7" fill="url(#g1)"/>
+    </g>
+    <path class="bad" d="M156 40 176 60M176 40 156 60"/>
+    <text class="cap" x="108" y="146" text-anchor="middle">禁止渐变/双色填充</text>
+  </g>
+
+  <!-- 2 拉伸变形 -->
+  <g>
+    <rect class="cell" x="216" y="24" width="168" height="140" rx="6"/>
+    <g transform="translate(256,58) scale(2.2,1.1)">
+      <path class="mark" d="M7 6.5h5L14.5 21h-5Z"/>
+      <path class="mark" d="M25 6.5h-5L17.5 21h5Z"/>
+      <circle class="mark" cx="16" cy="25" r="2.7"/>
+    </g>
+    <path class="bad" d="M348 40 368 60M368 40 348 60"/>
+    <text class="cap" x="300" y="146" text-anchor="middle">禁止非等比拉伸</text>
+  </g>
+
+  <!-- 3 旋转 -->
+  <g>
+    <rect class="cell" x="408" y="24" width="168" height="140" rx="6"/>
+    <g transform="translate(492,94) rotate(20) translate(-16,-16) scale(1.6)">
+      <path class="mark" d="M7 6.5h5L14.5 21h-5Z"/>
+      <path class="mark" d="M25 6.5h-5L17.5 21h5Z"/>
+      <circle class="mark" cx="16" cy="25" r="2.7"/>
+    </g>
+    <path class="bad" d="M540 40 560 60M560 40 540 60"/>
+    <text class="cap" x="492" y="146" text-anchor="middle">禁止旋转与倾斜</text>
+  </g>
+
+  <!-- 4 叠加麦克风/波纹 -->
+  <g>
+    <rect class="cell" x="24" y="196" width="168" height="140" rx="6"/>
+    <g transform="translate(76,216) scale(1.6)" opacity="0.35">
+      <path class="mark" d="M7 6.5h5L14.5 21h-5Z"/>
+      <path class="mark" d="M25 6.5h-5L17.5 21h5Z"/>
+    </g>
+    <g stroke="#F1F4F5" stroke-width="1.6" stroke-linecap="round">
+      <path d="M108 240v14M102 246a6 6 0 0 0 12 0M108 260v4M100 264h16"/>
+    </g>
+    <path class="bad" d="M156 212 176 232M176 212 156 232"/>
+    <text class="cap" x="108" y="318" text-anchor="middle">禁止叠加话筒/波纹等通用符号</text>
+  </g>
+
+  <!-- 5 低对比 -->
+  <g>
+    <rect x="216" y="196" width="168" height="140" rx="6" fill="#3CE3A2"/>
+    <g transform="translate(268,216) scale(1.6)">
+      <path fill="#179A6C" d="M7 6.5h5L14.5 21h-5Z"/>
+      <path fill="#179A6C" d="M25 6.5h-5L17.5 21h5Z"/>
+      <circle fill="#179A6C" cx="16" cy="25" r="2.7"/>
+    </g>
+    <path class="bad" d="M348 212 368 232M368 212 348 232"/>
+    <text class="cap" x="300" y="318" text-anchor="middle" fill="#0C5C3E">禁止同色低对比搭配</text>
+  </g>
+
+  <!-- 6 加投影/发光 -->
+  <g>
+    <rect class="cell" x="408" y="196" width="168" height="140" rx="6"/>
+    <g transform="translate(480,216) scale(1.6)" filter="drop-shadow(0 0 6px #3CE3A2)">
+      <path class="mark" d="M7 6.5h5L14.5 21h-5Z"/>
+      <path class="mark" d="M25 6.5h-5L17.5 21h5Z"/>
+      <circle class="mark" cx="16" cy="25" r="2.7"/>
+    </g>
+    <path class="bad" d="M540 212 560 232M560 212 540 232"/>
+    <text class="cap" x="492" y="318" text-anchor="middle">禁止投影、发光与描边装饰</text>
+  </g>
+</svg>

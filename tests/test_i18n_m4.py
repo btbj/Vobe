@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LOCALES = ROOT / "src" / "i18n" / "locales"
 TOOL = ROOT / "tools" / "check_i18n.py"
-DESIGN = ROOT.parent / "design"
+DESIGN = ROOT / "design"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

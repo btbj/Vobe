@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VOBE 机架通道 · 电脑端高保真原型</title>
+<style>
+  :root{
+    --canvas:#0E1113; --panel:#161A1D; --channel:#1F2429; --line:#2D333A; --line-strong:#3D444D;
+    --accent:#3CE3A2; --accent-hover:#66ECBC; --accent-soft:#1E3A30;
+    --ok:#35C789; --warn:#F0A04B; --error:#F2605C; --idle:#5C6570;
+    --text:#F1F4F5; --text-2:#9AA4AE; --text-disabled:#59616B; --log-bg:#0B0E10; --stage-bg:#090B0D;
+    --mask:rgba(0,0,0,.55); --shadow-app:0 12px 40px rgba(0,0,0,.5); --shadow-modal:0 16px 48px rgba(0,0,0,.6);
+    --sans:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    --mono:Consolas,Menlo,"Cascadia Mono",monospace;
+  }
+  :root[data-theme="light"]{
+    --canvas:#F5F7F8; --panel:#FFFFFF; --channel:#EDF1F3; --line:#DCE2E6; --line-strong:#C3CCD2;
+    --accent:#0FA978; --accent-hover:#0C8F66; --accent-soft:#DCEFE7;
+    --ok:#1F9D6B; --warn:#C97A2B; --error:#D64541; --idle:#9AA4AC;
+    --text:#161B1E; --text-2:#5B6670; --text-disabled:#A6AEB6; --log-bg:#F0F3F4; --stage-bg:#E9EDEF;
+    --mask:rgba(20,30,35,.2); --shadow-app:0 12px 32px rgba(20,30,35,.14); --shadow-modal:0 16px 40px rgba(20,30,35,.22);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  [hidden]{display:none!important}
+  body{background:var(--stage-bg);color:var(--text);font-family:var(--sans);font-size:13;line-height:1.45}
+  /* ===== 演示台 ===== */
+  .demo-bar{position:sticky;top:0;z-index:50;background:var(--stage-bg);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .demo-bar h1{font-size:13;font-weight:600;margin-right:12;color:var(--text-2)}
+  .demo-btn{background:var(--channel);color:var(--text-2);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:12;cursor:pointer;font-family:var(--sans)}
+  .demo-btn.active{color:var(--accent);border-color:var(--accent)}
+  .demo-note{width:100%;color:var(--text-2);font-size:12;margin-top:2px}
+  .stage{padding:24px;display:flex;justify-content:center}
+  /* ===== 应用窗口 ===== */
+  .app{width:1060px;min-height:740px;background:var(--canvas);border:1px solid var(--line-strong);border-radius:10px;display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--shadow-app)}
+  .app.compact{width:940px;min-height:640px}
+  /* 顶栏 */
+  .topbar{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line)}
+  .brand{display:flex;align-items:center;gap:9px}
+  .brand-word{font-weight:700;letter-spacing:2.5px;font-size:15}
+  .status{display:flex;align-items:center;gap:7px;color:var(--text-2);white-space:nowrap}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--idle)}
+  .dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.error{background:var(--error)} .dot.accent{background:var(--accent)}
+  .topbar .spacer{flex:1}
+  .ver{font-family:var(--mono);color:var(--text-2);font-size:12}
+  .plat{font-size:12;color:var(--text-2);border:1px solid var(--line);border-radius:4px;padding:2px 8px}
+  .ghost-btn{background:transparent;border:1px solid var(--line);color:var(--text-2);border-radius:6px;padding:5px 10px;font-size:12;cursor:pointer;font-family:var(--sans)}
+  .ghost-btn:hover{color:var(--text);border-color:var(--line-strong)}
+  .ghost-btn .ic{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px}
+  /* 三栏 */
+  .cols{flex:1;display:grid;grid-template-columns:300px 1fr 300px;gap:12px;padding:12px 16px;min-height:520px}
+  .compact .cols{grid-template-columns:264px 1fr 264px}
+  .col{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:16px;display:flex;flex-direction:column;gap:12px;min-width:0;overflow:auto}
+  .col-title{font-size:12;color:var(--text-2);letter-spacing:.08em;display:flex;align-items:center;gap:7px}
+  .col-title .ic{width:14px;height:14px;stroke:var(--text-2);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  /* 通道条 */
+  .channel{background:var(--channel);border:1px solid var(--line);border-radius:6px;padding:12px}
+  .channel + .channel{margin-top:0}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .label{color:var(--text-2);font-size:12}
+  .mono{font-family:var(--mono)}
+  /* 二维码 */
+  .qr-wrap{background:#fff;border-radius:6px;padding:10px;display:flex;justify-content:center}
+  .qr{width:min(100%,216px);aspect-ratio:1;display:grid;grid-template-columns:repeat(21,1fr);gap:0}
+  .qr i{background:var(--panel)} .qr i.b{background:var(--text)}
+  .addr{display:flex;align-items:center;gap:6px;background:var(--channel);border:1px solid var(--line);border-radius:4px;padding:8px 10px}
+  .addr .mono{flex:1;font-size:12;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pair{background:var(--channel);border:1px solid var(--line);border-radius:6px;padding:12px;text-align:center}
+  .pair .code{font-family:var(--mono);font-size:22px;letter-spacing:6px;color:var(--accent);margin:6px 0}
+  .ip{color:var(--text-2);font-size:12;display:flex;align-items:center;gap:6px}
+  /* 电平表 */
+  .meter{display:flex;gap:3px;align-items:flex-end;height:72px}
+  .meter i{flex:1;background:var(--line);border-radius:1px}
+  .meter i.on{background:var(--ok)} .meter.on-accent i.on{background:var(--accent)}
+  .meter i.hot{background:var(--error)}
+  /* 路由链 */
+  .route-chain{display:flex;align-items:center;gap:10px}
+  .lamp{width:6px;height:14px;border-radius:2px;background:var(--idle);flex:none}
+  .lamp.ok{background:var(--ok)} .lamp.warn{background:var(--warn)} .lamp.error{background:var(--error)}
+  .route-device{flex:1;min-width:0}
+  .route-device .name{font-family:var(--mono);font-size:12;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .route-device .sub{color:var(--text-2);font-size:11}
+  .err-code{font-family:var(--mono);font-size:11px;color:var(--error)}
+  /* 驱动行 */
+  .driver-head{display:flex;align-items:center;gap:10px}
+  .driver-name{font-weight:600}
+  .driver-guide{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+  .link{color:var(--accent);cursor:pointer;text-decoration:none}
+  /* 设置行 */
+  .setting{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 0;border-top:1px solid var(--line)}
+  .setting:first-of-type{border-top:none}
+  .setting .info{flex:1;min-width:0}
+  .setting .info .t{font-size:13;white-space:nowrap}
+  .setting .info .s{color:var(--text-2);font-size:11;margin-top:2px}
+  .val{font-family:var(--mono);color:var(--accent)}
+  /* 开关 */
+  .switch{width:38px;height:22px;border-radius:11px;background:var(--line);border:1px solid var(--line-strong);position:relative;cursor:pointer;flex:none}
+  .switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--text-2)}
+  .switch.on{background:var(--accent-soft);border-color:var(--accent)}
+  .switch.on::after{left:18px;background:var(--accent)}
+  /* 滑块 */
+  .slider{display:flex;align-items:center;gap:10px;width:160px;flex:none}
+  .slider input{flex:1;accent-color:var(--accent)}
+  .slider .val{width:34px;text-align:right}
+  /* 按钮 */
+  .btn{border-radius:6px;padding:6px 10px;font-size:12;cursor:pointer;font-family:var(--sans);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  .btn-primary{background:transparent;border:1px solid var(--accent);color:var(--accent)}
+  .btn-ghost{background:transparent;border:1px solid var(--line);color:var(--text-2)}
+  .btn-danger{background:transparent;border:1px solid var(--error);color:var(--error)}
+  .btn:disabled{color:var(--text-disabled);border-color:var(--line);cursor:not-allowed}
+  .keycap{border:1px solid var(--line);border-radius:6px;padding:8px 0;text-align:center;background:var(--channel)}
+  .keycap .k{font-weight:600;font-size:13}
+  .keycap .m{color:var(--text-2);font-size:10;font-family:var(--mono);margin-top:2px}
+  /* 抽屉 */
+  .drawers{flex:none;padding:0 16px 12px;display:flex;flex-direction:column;gap:8px}
+  .drawer{background:var(--panel);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  .drawer-bar{height:38px;display:flex;align-items:center;gap:10px;padding:0 12px;cursor:pointer}
+  .drawer-bar .ic{width:14px;height:14px;stroke:var(--text-2);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .drawer-bar .counts{margin-left:auto;display:flex;gap:12px;font-size:11px;color:var(--text-2)}
+  .counts .ok{color:var(--ok)} .counts .warn{color:var(--warn)} .counts .error{color:var(--error)}
+  .drawer-body{border-top:1px solid var(--line);padding:12px 16px}
+  .log-console{background:var(--log-bg);border-radius:4px;font-family:var(--mono);font-size:12;padding:10px 12px;height:120px;overflow:auto;display:flex;flex-direction:column;gap:4px}
+  .log-line{color:var(--text-2)} .log-line b{color:var(--text);font-weight:400}
+  .log-filter{margin-top:8px;color:var(--text-2);font-size:11;display:flex;justify-content:flex-start}
+  .check-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+  .compact .check-grid{grid-template-columns:repeat(5,1fr)}
+  .tile{background:var(--channel);border:1px solid var(--line);border-radius:6px;padding:10px;display:flex;flex-direction:column;gap:6px}
+  .tile .tag{font-size:10;color:var(--text-2);font-family:var(--mono)}
+  .tile .t{font-size:12;display:flex;align-items:center;gap:6px}
+  .tile .v{font-size:11;color:var(--text-2);font-family:var(--mono)}
+  /* 弹窗 */
+  .mask{position:absolute;inset:0;background:var(--mask);display:none;align-items:center;justify-content:center;z-index:20}
+  .mask.show{display:flex}
+  .modal{background:var(--panel);border:1px solid var(--line-strong);border-radius:8px;width:360px;padding:20px;box-shadow:var(--shadow-modal)}
+  .modal h3{font-size:14;margin-bottom:14}
+  .field{margin-bottom:14px}
+  .field .label{display:block;margin-bottom:6px}
+  .field select,.field input{width:100%;background:var(--channel);border:1px solid var(--line-strong);color:var(--text);border-radius:4px;padding:8px 10px;font-family:var(--sans);font-size:13}
+  .seg{display:flex;gap:8px}
+  .seg label{flex:1;border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center;cursor:pointer;color:var(--text-2)}
+  .seg input{display:none}
+  .seg label.on{border-color:var(--accent);color:var(--accent)}
+  .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+  .hint{color:var(--text-2);font-size:11;margin-top:6px}
+  .task-head{font-size:18;font-weight:600}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+
+<!-- Lucide 图标 sprite -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v7M14 21h7"/></symbol>
+  <symbol id="i-route" viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M20 19l-3-3M20 5l-3 3M4 5h16"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></symbol>
+  <symbol id="i-log" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m9 12 2 2 4-4"/><circle cx="12" cy="12" r="10"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></symbol>
+</svg>
+
+<div class="demo-bar">
+  <h1>电脑端原型 · 机架通道</h1>
+  <button class="demo-btn" data-st="idle">① 默认等待接入</button>
+  <button class="demo-btn" data-st="recording">② 录音中</button>
+  <button class="demo-btn" data-st="driver-missing">③ 驱动缺失</button>
+  <button class="demo-btn" data-st="driver-partial">④ 驱动部分匹配</button>
+  <button class="demo-btn" data-st="log-open">⑤ 诊断日志展开</button>
+  <button class="demo-btn" data-st="check-open">⑥ 链路自检展开</button>
+  <button class="demo-btn" data-st="hotkey">⑦ 热键弹窗</button>
+  <button class="demo-btn" data-st="rec-save">⑧ 落盘开启 + 清空确认</button>
+  <button class="demo-btn" data-st="compact">⑨ 最小窗 940×640</button>
+  <div class="demo-note">原型仅演示界面与状态；数据为静态示例，通信链路沿用现有后端。点击按钮切换关键状态。</div>
+</div>
+
+<div class="stage">
+<div class="app" id="app">
+
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M7 6.5h5L14.5 21h-5Z" fill="var(--accent)"/>
+        <path d="M25 6.5h-5L17.5 21h5Z" fill="var(--accent)"/>
+        <path d="M9.6 8.2 12 19.3" stroke="var(--canvas)" stroke-width="1.5" stroke-linecap="round"/>
+        <path d="M22.4 8.2 20 19.3" stroke="var(--canvas)" stroke-width="1.5" stroke-linecap="round"/>
+        <circle cx="16" cy="25" r="2.7" fill="var(--accent)"/><circle cx="16" cy="25" r="1.1" fill="var(--canvas)"/>
+      </svg>
+      <span class="brand-word">VOBE</span>
+    </div>
+    <div class="status"><span class="dot" id="topDot"></span><span id="topStatus">等待手机接入</span></div>
+    <div class="spacer"></div>
+    <span class="ver">v1.4.4</span>
+    <span class="plat">Windows</span>
+    <button class="ghost-btn" id="themeToggle" title="切换日 / 夜主题">
+      <svg class="ic" id="iconMoon"><use href="#i-moon"/></svg>
+      <svg class="ic" id="iconSun" hidden><use href="#i-sun"/></svg>
+    </button>
+    <button class="ghost-btn" id="langBtn" title="切换语言">中</button>
+    <button class="ghost-btn">隐藏主界面</button>
+  </header>
+
+  <!-- 三栏 -->
+  <main class="cols">
+
+    <!-- 输入源 · 手机 -->
+    <section class="col">
+      <div class="col-title"><svg class="ic"><use href="#i-qr"/></svg>输入源 · 手机</div>
+      <div class="qr-wrap"><div class="qr" id="qr"></div></div>
+      <div class="addr">
+        <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-2)" stroke-width="1.8"><use href="#i-link"/></svg>
+        <span class="mono" id="addrText">https://192.168.50.42:8080</span>
+        <button class="btn btn-ghost" title="复制"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-copy"/></svg></button>
+        <button class="btn btn-ghost" title="打开">打开</button>
+      </div>
+      <div class="pair">
+        <div class="label">6 位配对码 · 鉴权用</div>
+        <div class="code" id="pairCode">842916</div>
+        <button class="btn btn-primary" id="rotateBtn">更换配对码</button>
+      </div>
+      <div class="ip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-2)" stroke-width="1.8"><path d="M12 20h.01M2 8.82a15 15 0 0 1 20 0M5 12.86a10 10 0 0 1 14 0"/></svg>当前网卡 <span class="mono">192.168.50.42</span></div>
+      <div class="channel">
+        <div class="row"><span class="label">上行电平</span><span class="label mono" id="segCount">分片 0</span></div>
+        <div class="meter" id="meter" style="margin-top:8px"></div>
+      </div>
+    </section>
+
+    <!-- 路由 · 音频链路 -->
+    <section class="col">
+      <div class="col-title"><svg class="ic"><use href="#i-route"/></svg>路由 · 音频链路</div>
+      <div class="task-head" id="taskHead">等待接入</div>
+      <div class="channel">
+        <div class="row"><span class="label">最近键鼠指令</span><span class="label" id="lastCmd">暂无记录</span></div>
+      </div>
+      <div class="channel">
+        <div class="label" style="margin-bottom:10px">输出去向 · 两段路由</div>
+        <div class="route-chain" style="margin-bottom:12px">
+          <span class="lamp" id="lampOut"></span>
+          <div class="route-device">
+            <div class="name" id="outDev">CABLE Input (VB-Audio Virtual Cable)</div>
+            <div class="sub">输出设备 · 写入虚拟声卡播放端</div>
+          </div>
+        </div>
+        <div class="route-chain">
+          <span class="lamp" id="lampMic"></span>
+          <div class="route-device">
+            <div class="name" id="micDev">CABLE Output</div>
+            <div class="sub">输入法麦克风 · 录音端</div>
+          </div>
+          <span class="err-code hidden" id="errCode">RT_OUTPUT_ERROR</span>
+        </div>
+      </div>
+      <div class="channel" id="driverCard">
+        <div class="driver-head">
+          <span class="lamp" id="lampDrv"></span>
+          <div class="route-device">
+            <div class="driver-name" id="drvName">VB-Cable · Windows</div>
+            <div class="sub" id="drvSub">已识别 5 个匹配端点</div>
+          </div>
+          <button class="btn btn-ghost" id="drvBtn">卸载 VB-Cable</button>
+        </div>
+        <div class="driver-guide hidden" id="drvGuide">
+          <div class="label" id="drvGuideText">未检测到桥接组件，语音链路不可用（键鼠仍可用）</div>
+          <a class="link" id="drvLink">下载 VB-Cable（VB-Audio 官网）</a>
+          <button class="btn btn-ghost" id="drvCopy">复制安装/卸载命令</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 本机通道 -->
+    <section class="col">
+      <div class="col-title"><svg class="ic"><use href="#i-sliders"/></svg>本机通道 · 配置</div>
+      <div class="setting">
+        <div class="info"><div class="t">鼠标灵敏度</div><div class="s">范围 0.2 – 3.0</div></div>
+        <div class="slider"><input type="range" min="0.2" max="3" step="0.1" value="1" id="sens"><span class="val" id="sensVal">1.0×</span></div>
+      </div>
+      <div class="setting">
+        <div class="info"><div class="t">语音输入热键</div><div class="s" id="imeSub">点击修改 · 保存即生效</div></div>
+        <button class="btn btn-ghost" id="imeBtn">未启用</button>
+      </div>
+      <div class="setting">
+        <div class="info"><div class="t">音频本地落盘</div><div class="s">/recordings/ · 默认关闭</div></div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <button class="btn btn-danger hidden" id="clearBtn">清空落盘</button>
+          <div class="switch" id="saveSwitch"></div>
+        </div>
+      </div>
+      <div class="setting">
+        <div class="info"><div class="t">默认麦克风切换</div><div class="s">配对时自动切到虚拟录音端，断开恢复</div></div>
+        <div class="switch" id="micSwitch"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 抽屉 -->
+  <footer class="drawers">
+    <div class="drawer" id="logDrawer">
+      <div class="drawer-bar" data-toggle="log">
+        <svg class="ic"><use href="#i-log"/></svg><span>诊断日志</span>
+        <span class="label" id="logHint">已折叠 · 点击标题栏展开</span>
+      </div>
+      <div class="drawer-body hidden" id="logBody">
+        <div class="log-console" id="logConsole"></div>
+        <div class="log-filter">过滤高频 mouse_move 坐标</div>
+      </div>
+    </div>
+    <div class="drawer" id="checkDrawer">
+      <div class="drawer-bar" data-toggle="check">
+        <svg class="ic"><use href="#i-check"/></svg><span>链路自检</span>
+        <span class="label">17 项基线 · 平台专属项</span>
+        <span class="counts"><span class="ok" id="cOk2">15 正常</span><span class="warn" id="cWarn2">2 告警</span><span class="error" id="cErr2">0 异常</span></span>
+      </div>
+      <div class="drawer-body hidden" id="checkBody">
+        <div class="check-grid" id="checkGrid"></div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 热键弹窗 -->
+  <div class="mask" id="hotkeyMask">
+    <div class="modal">
+      <h3>语音输入热键</h3>
+      <div class="field">
+        <label class="label">交互模式</label>
+        <div class="seg">
+          <label class="on"><input type="radio" name="mode" checked>按住说话</label>
+          <label><input type="radio" name="mode">单击切换</label>
+        </div>
+      </div>
+      <div class="field">
+        <label class="label">组合键（点击后按下按键）</label>
+        <input class="mono" value="Ctrl + Alt + V" readonly>
+        <div class="hint">保存即生效；录音中依次下发 ime_voice_start / audio_start，松开后释放。</div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" data-close="hotkeyMask">取消</button>
+        <button class="btn btn-primary" data-close="hotkeyMask">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 清空落盘确认 -->
+  <div class="mask" id="clearMask">
+    <div class="modal">
+      <h3>清空落盘音频？</h3>
+      <div class="hint" style="font-size:13;color:var(--text)">将删除 recordings/ 目录下全部已保存的 WebM 分片文件，此操作不可恢复。实时语音链路不受影响。</div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" data-close="clearMask">取消</button>
+        <button class="btn btn-danger" data-close="clearMask">确认清空</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+</div>
+
+<script>
+/* ===== 静态数据 ===== */
+const CHECKS = [
+  {t:"实时输出", v:"部分缺失", s:"warn", tag:"Win·mac·Linux"},
+  {t:"麦克风切换", v:"待切换", s:"warn", tag:"Win·mac·Linux"},
+  {t:"WebSocket 连接", v:"待机", s:"idle", tag:"Win·mac·Linux"},
+  {t:"UDP 发现", v:"未启用", s:"idle", tag:"Win·mac·Linux"},
+  {t:"音频上行", v:"待机", s:"idle", tag:"Win·mac·Linux"},
+  {t:"平台权限", v:"不适用", s:"idle", tag:"Win·mac·Linux"},
+  {t:"运行形态", v:"源码运行", s:"ok", tag:"Win·mac·Linux"},
+  {t:"配对码", v:"842916", s:"ok", tag:"Win·mac·Linux"},
+  {t:"最近指令", v:"—", s:"idle", tag:"Win·mac·Linux"},
+  {t:"服务启动", v:"运行中", s:"ok", tag:"Win·mac·Linux"},
+  {t:"单实例锁", v:"唯一实例", s:"ok", tag:"Win·mac·Linux"},
+  {t:"端口监听", v:"0.0.0.0:8080", s:"ok", tag:"Win·mac·Linux"},
+  {t:"自签证书", v:"证书已生成", s:"ok", tag:"Win·mac·Linux"},
+  {t:"TLS 绑定", v:"TLS 已绑定", s:"ok", tag:"Win·mac·Linux"},
+  {t:"协议一致", v:"HTTPS 一致", s:"ok", tag:"Win·mac·Linux"},
+  {t:"录音落盘", v:"已开启", s:"ok", tag:"Win·mac·Linux"},
+  {t:"本地驱动", v:"VB-Cable 就绪", s:"ok", tag:"Win·mac·Linux"},
+  {t:"辅助功能授权", v:"待授权", s:"warn", tag:"macOS 专属"},
+  {t:"BlackHole 2ch", v:"未安装", s:"warn", tag:"macOS 专属"},
+  {t:"X11 会话", v:"原生 Wayland 不支持", s:"warn", tag:"Linux 专属"},
+  {t:"依赖库", v:"libx11 / xtst", s:"ok", tag:"Linux 专属"},
+];
+const LOGS = [
+  '[14:48:12] <b>二维码已生成</b> https://192.168.50.42:8080',
+  '[14:48:12] <b>TLS</b> 自签证书已加载，WSS 同端口监听',
+  '[14:48:15] <b>配对鉴权</b> 等待已鉴权连接',
+  '[14:49:03] <b>音频上行</b> WebM/Opus 分片缓冲正常',
+  '[14:49:03] <b>实时输出</b> 写入 CABLE Input，延迟 0.4s',
+];
+
+/* ===== 二维码（固定图案，仅演示） ===== */
+(function(){
+  const qr=document.getElementById('qr'); const N=21;
+  let seed=42;
+  const rnd=()=>{seed=(seed*9301+49297)%233280;return seed/233280};
+  for(let y=0;y<N;y++){
+    for(let x=0;x<N;x++){
+      const el=document.createElement('i');
+      const F=(x<7&&y<7)||(x>=14&&y<7)||(x<7&&y>=14);
+      if(F){
+        const lx=x%7, ly=y%7;
+        const on=(lx===0||lx===6||ly===0||ly===6||(lx>=2&&lx<=4&&ly>=2&&ly<=4));
+        if(on)el.classList.add('b');
+      }else if(rnd()>0.52){el.classList.add('b');}
+      qr.appendChild(el);
+    }
+  }
+})();
+
+/* ===== 渲染自检格 ===== */
+(function(){
+  const grid=document.getElementById('checkGrid');
+  const dotClass={ok:'ok',warn:'warn',error:'error',idle:''};
+  CHECKS.forEach(c=>{
+    const d=document.createElement('div');d.className='tile';
+    d.innerHTML=`<span class="tag">${c.tag}</span><div class="t"><span class="dot ${dotClass[c.s]}"></span>${c.t}</div><div class="v">${c.v}</div>`;
+    grid.appendChild(d);
+  });
+  const lc=document.getElementById('logConsole');
+  LOGS.forEach(l=>{const d=document.createElement('div');d.className='log-line';d.innerHTML=l;lc.appendChild(d);});
+})();
+
+/* ===== 状态机 ===== */
+const $=id=>document.getElementById(id);
+/* ===== 日 / 夜主题 ===== */
+const root=document.documentElement;
+const iconSun=$('iconSun'),iconMoon=$('iconMoon');
+function applyTheme(t){root.dataset.theme=t;try{localStorage.setItem('vobe-theme',t);}catch(e){}
+  iconSun.hidden=t!=='light';iconMoon.hidden=t==='light';}
+let savedTheme=null;try{savedTheme=localStorage.getItem('vobe-theme');}catch(e){}
+applyTheme(savedTheme||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'));
+$('themeToggle').addEventListener('click',()=>applyTheme(root.dataset.theme==='light'?'dark':'light'));
+
+const STATE={
+  idle:{dot:'idle',top:'等待手机接入',head:'等待接入',lampOut:'idle',lampMic:'idle',lampDrv:'ok',
+    drvName:'VB-Cable · Windows',drvSub:'已识别 5 个匹配端点',drvBtn:'卸载 VB-Cable',guide:false,lastCmd:'暂无记录',seg:'分片 0',meter:'idle',recording:false},
+  recording:{dot:'ok',top:'已连接 · 录音中',head:'录音中 · 128 片',lampOut:'ok',lampMic:'ok',lampDrv:'ok',
+    drvName:'VB-Cable · Windows',drvSub:'已识别 5 个匹配端点',drvBtn:'卸载 VB-Cable',guide:false,lastCmd:'Ctrl + C',seg:'分片 128',meter:'accent',recording:true},
+  'driver-missing':{dot:'warn',top:'驱动缺失 · 键鼠可用',head:'等待接入',lampOut:'idle',lampMic:'idle',lampDrv:'warn',
+    drvName:'未检测到声卡桥接',drvSub:'当前平台：Windows',drvBtn:'',guide:true,lastCmd:'暂无记录',seg:'分片 0',meter:'idle',recording:false},
+  'driver-partial':{dot:'warn',top:'驱动部分匹配',head:'等待接入',lampOut:'warn',lampMic:'idle',lampDrv:'warn',
+    drvName:'VB-Cable · 部分匹配',drvSub:'仅识别到 CABLE Input，未发现 CABLE Output',drvBtn:'复制卸载命令',guide:true,lastCmd:'暂无记录',seg:'分片 0',meter:'idle',recording:false},
+  'log-open':null,'check-open':null,'hotkey':null,'rec-save':null,'compact':null
+};
+
+function applyState(st){
+  const app=$('app'); app.classList.toggle('compact',st==='compact');
+  // 抽屉默认
+  $('logBody').classList.add('hidden');$('checkBody').classList.add('hidden');
+  $('hotkeyMask').classList.remove('show');$('clearMask').classList.remove('show');
+  $('logHint').textContent='已折叠 · 点击标题栏展开';
+  const base=STATE.idle;
+  let s=STATE[st]||base;
+  if(st==='recording')s=STATE.recording;
+  if(st==='log-open'){$('logBody').classList.remove('hidden');$('logHint').textContent='正在输出最近日志';s=STATE.idle;}
+  if(st==='check-open'){$('checkBody').classList.remove('hidden');s=STATE.idle;}
+  if(st==='hotkey'){s=STATE.idle;$('hotkeyMask').classList.add('show');}
+  if(st==='rec-save'){s=STATE.idle;$('saveSwitch').classList.add('on');$('clearBtn').classList.remove('hidden');$('clearMask').classList.add('show');}
+  if(st==='compact'){s=STATE.idle;}
+
+  $('topDot').className='dot '+s.dot;$('topStatus').textContent=s.top;$('taskHead').textContent=s.head;
+  $('lampOut').className='lamp '+s.lampOut;$('lampMic').className='lamp '+s.lampMic;$('lampDrv').className='lamp '+s.lampDrv;
+  $('drvName').textContent=s.drvName;$('drvSub').textContent=s.drvSub;$('drvGuide').classList.toggle('hidden',!s.guide);
+  $('drvBtn').textContent=s.drvBtn;$('drvBtn').style.visibility=s.drvBtn?'visible':'hidden';
+  $('lastCmd').textContent=s.lastCmd;$('segCount').textContent=s.seg;
+  $('errCode').classList.add('hidden');
+  if(st==='driver-missing'){$('lampOut').className='lamp idle';}
+  if(st==='driver-partial'){$('errCode').classList.remove('hidden');$('errCode').textContent='PARTIAL_MATCH';}
+  // 电平表
+  const meter=$('meter');meter.className='meter'+(s.meter==='accent'?' on-accent':'');
+  const bars=meter.querySelectorAll('i');
+  bars.forEach((b,i)=>{b.className='';const on=s.recording?i<18:i<0;if(on)b.classList.add('on');});
+  if(st==='rec-save'){$('saveSwitch').classList.add('on');} else if(st!=='rec-save'){$('saveSwitch').classList.remove('on');$('clearBtn').classList.add('hidden');}
+}
+
+/* 电平表 24 段 */
+(function(){const m=$('meter');for(let i=0;i<24;i++){const b=document.createElement('i');m.appendChild(b);}})();
+
+/* 抽屉展开 */
+document.querySelectorAll('[data-toggle]').forEach(bar=>{
+  bar.addEventListener('click',()=>{
+    const t=bar.dataset.toggle;
+    const body=$(t+'Body');body.classList.toggle('hidden');
+  });
+});
+/* 弹窗关闭 */
+document.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click',()=>$(b.dataset.close).classList.remove('show')));
+/* 演示按钮（支持 #状态 直达） */
+function setActive(st){document.querySelectorAll('.demo-btn').forEach(x=>x.classList.toggle('active',x.dataset.st===st));}
+document.querySelectorAll('.demo-btn').forEach(btn=>{
+  btn.addEventListener('click',()=>{
+    setActive(btn.dataset.st);applyState(btn.dataset.st);location.hash=btn.dataset.st;
+  });
+});
+/* 交互小逻辑 */
+$('rotateBtn').addEventListener('click',()=>{const p=String(Math.floor(100000+Math.random()*900000));$('pairCode').textContent=p;});
+$('imeBtn').addEventListener('click',()=>$('hotkeyMask').classList.add('show'));
+$('clearBtn').addEventListener('click',()=>$('clearMask').classList.add('show'));
+$('sens').addEventListener('input',e=>$('sensVal').textContent=parseFloat(e.target.value).toFixed(1)+'×');
+document.querySelectorAll('.switch').forEach(sw=>sw.addEventListener('click',()=>sw.classList.toggle('on')));
+
+const initSt=(location.hash||'').replace('#','')||'idle';
+applyState(initSt);setActive(initSt);
+</script>
+</body>
+</html>
