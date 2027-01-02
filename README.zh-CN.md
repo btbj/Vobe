@@ -8,7 +8,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](requirements.txt)
 
 <!-- RELEASE_INFO:START -->
-**当前版本：** [v1.4.5](https://github.com/btbj/Vobe/releases/tag/v1.4.5) · 2027-01-02
+**当前版本：** [v1.4.6](https://github.com/btbj/Vobe/releases/tag/v1.4.6) · 2027-01-02
 <!-- RELEASE_INFO:END -->
 
 > **把手机变成电脑的无线麦克风、触控板和快捷键面板。** 扫码即用，音频只在局域网内流转；VOBE 不做语音识别，出字交给你电脑上已经装好的输入法。

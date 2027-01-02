@@ -8,7 +8,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](requirements.txt)
 
 <!-- RELEASE_INFO:START -->
-**Current version:** [v1.4.5](https://github.com/btbj/Vobe/releases/tag/v1.4.5) · 2027-01-02
+**Current version:** [v1.4.6](https://github.com/btbj/Vobe/releases/tag/v1.4.6) · 2027-01-02
 <!-- RELEASE_INFO:END -->
 
 > **Turn your phone into a wireless microphone, touchpad, and shortcut pad for your PC.** Scan a QR code and start; audio stays on your local network, and VOBE does no speech recognition—it hands keystrokes to the input method already installed on your PC.
