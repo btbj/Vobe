@@ -413,6 +413,9 @@ class AudioOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(i18n.set_locale, old_locale)
 
         s = make_server()
+        # 服务端按 cfg["locale"] 解析文案（缺失时为 auto 跟随宿主系统语言），
+        # 显式写入 zh-CN 使断言不受 CI/非中文系统默认 en-US 影响。
+        s.cfg["locale"] = "zh-CN"
         ws, key = add_conn(s, "owner")
         other_ws, _other_key = add_conn(s, "other")
         session = authed_session(s)

@@ -729,7 +729,7 @@ GitHub Actions run `53309500126`（`ci` #35，提交 `19b905b`，页面：`https
 | `tests/test_i18n_m1.py` | ① 移除模块顶层 `from src.core.platform.windows import WindowsBackend` 与 `MacOSBackend` 导入；② 将平台后端导入改为用例内延迟导入；③ 拆分为 `test_base_permission_message_is_structured`（三端基线权限，始终执行）与 `test_windows_permission_message_is_structured`（`@unittest.skipUnless(sys.platform == "win32", ...)`，仅 Windows 执行）；④ `test_macos_permission_returns_localized_codes` 用例内导入 `MacOSBackend` | 测试模块在三端均可导入收集；三平台分别执行自身可验证的权限结构化用例；M1 其余 24 项三端通用 |
 | `design/`（原 `C:\Dev\Vobe\design` → `C:\Dev\Vobe\vobe\design`） | 整个设计目录（README、计划书、验收记录、结案报告、UX 方向、设计系统、组件验收清单、Logo 全套 SVG/规范、双端 HTML 原型）迁入 VOBE 仓库根目录 | 设计文档随代码版本控制，GitHub Checkout 可访问；消除仓库外路径依赖 |
 | `tests/test_i18n_m4.py` | `DESIGN = ROOT.parent / "design"` → `DESIGN = ROOT / "design"` | M4 文档/原型同步检查从仓库内 `design/` 读取 |
-| `tests/test_audio_ownership.py` | ① 导入 `i18n`；② 失败用例开头 `i18n.set_locale("zh-CN")` 并用 `self.addCleanup(i18n.set_locale, old_locale)` 恢复；③ 在原有中文 `message` 断言前新增 `self.assertEqual(err["message_code"], "rt.error.rt_overflow")` | 显式固定语言 + 结构化断言双保险，消除宿主语言环境依赖 |
+| `tests/test_audio_ownership.py` | ① 导入 `i18n`；② 失败用例开头 `i18n.set_locale("zh-CN")` 并用 `self.addCleanup(i18n.set_locale, old_locale)` 恢复；③ `s = make_server()` 后显式写入 `s.cfg["locale"] = "zh-CN"`（服务端 `_effective_locale()` 读 `cfg["locale"]`，缺失时 `auto` 跟随宿主语言）；④ 在原有中文 `message` 断言前新增 `self.assertEqual(err["message_code"], "rt.error.rt_overflow")` | 显式固定全局与服务端语言 + 结构化断言双保险，消除宿主语言环境依赖（第 36 次 CI 复验发现的 `cfg` 缺失问题已一并修复） |
 | `README.md`、`design/README.md` | README 项目结构加入 `design/` 并更新 `tests/` 数量为 17 个测试模块 / 195 项单测、补充三端测试兼容说明；设计目录 README 增加结案报告索引与「已纳入仓库」说明 | 文档与仓库实际结构同步 |
 | `design/VOBE-多语言拓展计划书.md` | §7.2 改动清单更新 `design/` 入库；§7.3 新增第 8 条三端测试兼容性规范；§11 变更记录追加本次修复 | 计划同步最新约束与变更 |
 | `design/VOBE-多语言拓展-M0验收记录.md`、`design/VOBE-多语言拓展-结案报告.md` | 追加第 22 节 / 第 11 节补充验收与影响分析；历史绝对路径 `C:\Dev\Vobe\design\...` 更新为 `C:\Dev\Vobe\vobe\design\...` | 验收与结案记录同步最终状态 |
@@ -751,17 +751,19 @@ python -m unittest tests.test_i18n_m1 tests.test_i18n_m4 tests.test_audio_owners
 - **跨平台导入**：在 Windows 进程中导入 `tests.test_i18n_m1` 后检查 `src.core.platform.windows` 未出现在 `sys.modules`，证明 Windows 后端不再在模块顶层被导入；该模块 26 项可被 unittest 正常收集。
 - **非 Windows 跳过预期**：Ubuntu / macOS 上 `test_windows_permission_message_is_structured` 由 `skipUnless(sys.platform == "win32")` 跳过，加上 2 项 `WindowsAudioHelperTests`，预计 `Ran 195 tests, OK (skipped=3)`（其余 192 项含 macOS/Linux 权限结构化用例全部执行）。
 - **设计文档路径**：`tests.test_i18n_m4.DESIGN == C:\Dev\Vobe\vobe\design`，`design/system/VOBE-设计系统.md` 存在，3 项文档/原型检查通过；`C:\Dev\Vobe\design` 已迁移不存在。
-- **语言环境隔离**：先执行 `i18n.reload_catalogs(); i18n.set_locale("en-US")` 模拟英文宿主，再单独运行 `test_rt_output_fatal_ends_session_releases_hotkey_and_notifies_owner`，结果 `Ran 1 test, OK`，证明显式固定 `zh-CN` 后不再受外部默认语言影响。
+- **语言环境隔离**：模拟非中文宿主（`mock.patch.object(i18n, "system_ui_language", return_value="en-US")` + 初始 `i18n.set_locale("en-US")`）单独运行 `test_rt_output_fatal_ends_session_releases_hotkey_and_notifies_owner`，结果 `Ran 1 test, OK`，证明显式固定全局 locale 与服务端 `s.cfg["locale"]="zh-CN"` 后不再受外部默认语言影响；`test_i18n_m1.py` 26 项、`test_i18n_m4.py` 3 项文档检查与 `test_audio_ownership.py` 11 项均通过。
 - **既有门禁/打包影响**：`tools/check_i18n.py` 不扫描 `design/`，迁入后仍 0 违规；`VOBE.spec` 未新增 `design/` 数据项，运行产物不包含设计文档，现有 `dist/VOBE.exe` 无需因本次仅测试/文档/目录调整而重打包。
 
 ### 22.4 GitHub Actions 云端复验
 
-本地修改完成后将提交并推送至 GitHub，重新触发 `build.yml`（`test (ubuntu)`）；实际 run 编号、结果与三端影响分析在推送验证后更新于本节。
+1. **第一轮复验（run #36 / `53313315723`，提交 `9c3d652`）**：`test (ubuntu)` 已不再出现 `test_i18n_m1` 导入错误与 3 个 `design/` `FileNotFoundError`，测试数正确为 `Ran 195 tests`（`skipped=3`：Windows 权限后端 1 + Windows COM 2），仅剩 `test_audio_ownership` 的 1 个 failure。失败日志仍为英文 `message`，追查确认：`make_server()` 未设置 `cfg["locale"]`，服务端 `_effective_locale()` 通过 `resolve_locale(cfg["locale"])` 缺失时走 `auto` 跟随宿主系统语言，**只固定全局 `i18n.set_locale("zh-CN")` 不生效**（服务端 `_msg_payload` 用 `self._effective_locale()` 而非全局 locale）。
+2. **二次修复**：在失败用例 `make_server()` 后显式加入 `s.cfg["locale"] = "zh-CN"`，保留全局 locale 固定 + `message_code` 结构化断言；本地通过 `system_ui_language→en-US` 模拟验证 `Ran 1 test, OK`。
+3. **最终云端复验**：二次修复提交推送后由 GitHub Actions 重新运行 `test (ubuntu)`，结果记录于结案报告 §11 最终状态（待本轮推送验证后回填）。
 
 ### 22.5 影响分析
 
 1. **测试总数与历史口径**：M0–M4 及默认回退补充阶段的历史计数（95→128→153→171→184→193→194）保持不变；本次拆分 1 项平台专属用例后当前总数为 **195 项**（Windows 通过 195、跳过 2 项；非 Windows 通过 192、跳过 3 项）。
 2. **三端兼容性**：`test_i18n_m1.py` 不再在模块导入阶段触碰任何平台专属 DLL/COM；Windows 权限后端保留真实验证（仅 Windows 运行），macOS/Linux 权限后端通过 mock 在三端均验证；不存在因跳过 Windows 用例而掩盖非 Windows 功能回归的风险。
 3. **设计文档库变化**：`design/` 下 17 个文件（约 320 KB：计划/验收/结案/设计系统/组件清单/UX 方向/Logo 规范与 SVG/双端 HTML 原型/README）纳入 Git 跟踪；仓库体积增加可忽略，PyInstaller 未打包该目录，对 exe 体积和运行无影响；GitHub Checkout 后 M4 文档同步检查真正生效。
-4. **本地化测试稳定性**：`test_audio_ownership` 不再依赖 Runner 默认语言，改为显式 `zh-CN` + `message_code` 校验，后续若再次调整默认回退策略也不会回归；清理回调确保不会污染同一进程内其他用例的全局 locale。
+4. **本地化测试稳定性**：`test_audio_ownership` 不再依赖 Runner 默认语言，改为显式固定全局 locale + 服务端 `cfg["locale"]` + `message_code` 三层校验，后续若再次调整默认回退策略也不会回归；清理回调确保不会污染同一进程内其他用例的全局 locale。首轮 CI 复验暴露的「仅固定全局 locale 不足」问题也已纳入最终修改。
 5. **遗留边界**：macOS 真机与 Linux 真机仍无 GUI/平台自检实机回归（沿用既有待真机回归口径）；本次仅通过 unittest 三端收集逻辑与 Ubuntu CI 覆盖非 Windows 测试路径；`src/core/platform/windows.py` 等平台后端在生产代码中的导入期平台依赖未改动（保持原有平台工厂按需加载策略），后续若新增直接导入 Windows 后端的跨平台测试需继续使用用例内延迟导入 + `sys.platform` 条件跳过。
